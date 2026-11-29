@@ -484,6 +484,12 @@ object SherpaNeuralVoiceManager {
         val tokensFile = File(dir, "tokens.txt")
         if (!onnxFile.exists() || !tokensFile.exists()) return null
 
+        // Pre-flight binary metadata check to prevent native C++ SHERPA_ONNX_EXIT(-1) on corrupted files!
+        if (!verifyOnnxModelHasSherpaMeta(onnxFile)) {
+            runCatching { dir.deleteRecursively() }
+            return null
+        }
+
         return runCatching {
             val vits = OfflineTtsVitsModelConfig(
                 model = onnxFile.absolutePath,
@@ -509,6 +515,25 @@ object SherpaNeuralVoiceManager {
                 loadedPackKey = spec.packKey
             }
         }.getOrNull()
+    }
+
+    private fun verifyOnnxModelHasSherpaMeta(onnxFile: File): Boolean {
+        if (onnxFile.length() < 10_000_000L) return false
+        return runCatching {
+            java.io.RandomAccessFile(onnxFile, "r").use { raf ->
+                val head = ByteArray(4)
+                if (raf.read(head) < 4 || head[0] != 0x08.toByte()) return@use false
+                val tailLen = minOf(8192L, onnxFile.length()).toInt()
+                raf.seek(onnxFile.length() - tailLen)
+                val tailBytes = ByteArray(tailLen)
+                raf.readFully(tailBytes)
+                val tailAscii = String(tailBytes, Charsets.ISO_8859_1)
+                tailAscii.contains("sample_rate") &&
+                    tailAscii.contains("n_speakers") &&
+                    tailAscii.contains("language") &&
+                    tailAscii.contains("piper")
+            }
+        }.getOrDefault(false)
     }
 
     fun preprocessVietnameseForStorytelling(raw: String): String {

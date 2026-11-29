@@ -1,9 +1,10 @@
 package com.xiaoxin.paperreader.network
 
+import android.content.Context
 import android.net.Uri
 import android.text.Html
+import com.xiaoxin.paperreader.storage.BookMemoryCache
 import org.json.JSONArray
-import org.json.JSONObject
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -17,23 +18,19 @@ import java.util.concurrent.Executors
 enum class BookSourceId(val shortName: String, val subtitle: String) {
     GITHUB_EPUB(
         "📦 GitHub EPUB (2.154 bộ)",
-        "2.154 tiểu thuyết EPUB trọn bộ trên GitHub • Tìm không dấu tức thì & tải 1 chạm"
+        "2.154 tiểu thuyết EPUB trọn bộ trên GitHub CDN • Tìm không dấu tức thì & tải 1 chạm"
     ),
     TRUYENFULL(
         "🔥 TruyenFull (Xuyên Không)",
         "Kho truyện chữ lớn nhất VN (truyenfull.live) • Tự gom chương đóng gói sách Offline"
     ),
+    GITHUB_UTEBOOK(
+        "⚡ GitHub UTEBook (451 bộ)",
+        "451 bộ dịch Tiên Hiệp, Hệ Thống & Đô Thị qua GitHub CDN không giới hạn lượt tải"
+    ),
     DILIB_VN(
         "🏛 Thư Viện Dilib.vn (16.000+)",
-        "Thư viện sách điện tử Việt Nam (dilib.vn) • Tải trực tiếp EPUB / PDF đủ mọi lĩnh vực"
-    ),
-    GITHUB_UTEBOOK(
-        "⚡ GitHub UTEBook (Hệ Thống)",
-        "Kho 280+ bộ dịch Tiên Hiệp, Hệ Thống, Xuyên Việt & Đô Thị trên GitHub (anhvu6803/utebook)"
-    ),
-    GUTENBERG(
-        "🌍 Gutenberg (70.000+ Kinh Điển)",
-        "Kho 70.000+ sách kinh điển thế giới chuẩn EPUB (Project Gutenberg API)"
+        "Thư viện sách điện tử Việt Nam (dilib.vn) • Tự kiểm tra chuẩn file EPUB/PDF thật"
     )
 }
 
@@ -48,14 +45,30 @@ data class RemoteBookEntry(
     val author: String,
     val genre: String,
     val sizeBytes: Long,
-    val actionUrl: String, // Direct URL, repo path, or detail page URL depending on source
+    val actionUrl: String,
     val formatBadge: String = "EPUB",
     val searchKey: String = ""
+)
+
+data class UteBookCatalogItem(
+    val title: String,
+    val genre: String,
+    val prefix: String,
+    val chapters: List<String>,
+    val searchKey: String
 )
 
 object MultiSourceProviders {
 
     private const val UA = "Mozilla/5.0 (Linux; Android 14; TB373FU) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36"
+
+    @Volatile
+    private var cachedUteCatalog: List<UteBookCatalogItem>? = null
+
+    private val dilibBlockedSlugs = listOf(
+        "ung-ho", "donate", "thu-vien-sach-dien-tu", "ban-quyen",
+        "chinh-sach", "dieu-khoan", "lien-he", "gioi-thieu", "huong-dan", "dmca"
+    )
 
     fun getCategoriesForSource(source: BookSourceId): List<SourceCategory> = when (source) {
         BookSourceId.GITHUB_EPUB -> listOf(
@@ -79,6 +92,11 @@ object MultiSourceProviders {
             SourceCategory("/the-loai/do-thi/", "🏙 Đô Thị"),
             SourceCategory("/danh-sach/truyen-full/", "🏆 Truyện Đã Full")
         )
+        BookSourceId.GITHUB_UTEBOOK -> listOf(
+            SourceCategory("Tiên Hiệp", "🗡 Tiên Hiệp & Huyền Huyễn"),
+            SourceCategory("Hệ Thống & Đô Thị", "⚡ Hệ Thống & Đô Thị"),
+            SourceCategory("ALL", "📚 Tất cả (451 bộ)")
+        )
         BookSourceId.DILIB_VN -> listOf(
             SourceCategory("/thu-vien/truyen-ngan-tieu-thuyet/", "📖 Tiểu Thuyết & Truyện Ngắn"),
             SourceCategory("/thu-vien/truyen-dai-tron-bo/", "📚 Truyện Dài Trọn Bộ"),
@@ -91,22 +109,61 @@ object MultiSourceProviders {
             SourceCategory("/thu-vien/triet-hoc-ly-luan/", "📜 Triết Học"),
             SourceCategory("/thu-vien/", "🆕 Sách Mới Nhất")
         )
-        BookSourceId.GITHUB_UTEBOOK -> listOf(
-            SourceCategory("PY_BE/Tien_Hiep", "🗡 Tiên Hiệp & Xuyên Việt"),
-            SourceCategory("PY_BE/Do_thi", "⚡ Hệ Thống & Đô Thị")
-        )
-        BookSourceId.GUTENBERG -> listOf(
-            SourceCategory("adventure", "🗺 Phiêu Lưu (Adventure)"),
-            SourceCategory("science fiction", "🚀 Khoa Học Viễn Tưởng"),
-            SourceCategory("fantasy", "🐉 Kỳ Ảo (Fantasy)"),
-            SourceCategory("mystery", "🕵 Trinh Thám (Mystery)"),
-            SourceCategory("philosophy", "📜 Triết Học"),
-            SourceCategory("romance", "🌸 Lãng Mạn"),
-            SourceCategory("", "🏆 Phổ Biến Nhất")
-        )
     }
 
-    // --- 1. Fetch Remote Listings / Search ---
+    fun getOrLoadUteCatalog(context: Context): List<UteBookCatalogItem> {
+        cachedUteCatalog?.let { return it }
+        val loaded = ArrayList<UteBookCatalogItem>(460)
+        runCatching {
+            val raw = context.assets.open("utebook_catalog.json")
+                .bufferedReader(Charsets.UTF_8)
+                .use { it.readText() }
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val title = o.getString("t")
+                val genre = o.optString("g", "Tiên Hiệp")
+                val prefix = o.getString("p")
+                val cArr = o.getJSONArray("c")
+                val chaps = ArrayList<String>(cArr.length())
+                for (j in 0 until cArr.length()) {
+                    chaps.add(cArr.getString(j))
+                }
+                if (chaps.isNotEmpty()) {
+                    loaded.add(
+                        UteBookCatalogItem(
+                            title = title,
+                            genre = genre,
+                            prefix = prefix,
+                            chapters = chaps,
+                            searchKey = BookMemoryCache.fastFoldVietnamese("$title $genre")
+                        )
+                    )
+                }
+            }
+        }
+        if (loaded.isNotEmpty()) {
+            cachedUteCatalog = loaded
+        }
+        return loaded
+    }
+
+    fun fetchUteBookEntries(context: Context, categoryId: String): List<RemoteBookEntry> {
+        val catalog = getOrLoadUteCatalog(context)
+        return catalog.filter { categoryId == "ALL" || it.genre == categoryId }
+            .map { item ->
+                RemoteBookEntry(
+                    source = BookSourceId.GITHUB_UTEBOOK,
+                    title = item.title,
+                    author = "UTEBook (${item.chapters.size} chương)",
+                    genre = item.genre,
+                    sizeBytes = 0L,
+                    actionUrl = item.prefix,
+                    formatBadge = "TXT",
+                    searchKey = item.searchKey
+                )
+            }
+    }
 
     fun fetchTruyenFullList(categoryPath: String, query: String, page: Int = 1): List<RemoteBookEntry> {
         val baseUrl = "https://truyenfull.live"
@@ -134,6 +191,7 @@ object MultiSourceProviders {
             if (!seenUrls.add(fullUrl)) continue
 
             val title = decodeHtml(m.groupValues[2]).trim()
+            if (title.isBlank()) continue
             val tail = m.groupValues[3]
             val author = authorRe.find(tail)?.groupValues?.get(1)?.let { stripTags(it) }?.ifBlank { "TruyenFull" } ?: "TruyenFull"
             val isFull = tail.contains("label-full", ignoreCase = true) || tail.contains("Full", ignoreCase = false)
@@ -172,15 +230,25 @@ object MultiSourceProviders {
 
         val results = ArrayList<RemoteBookEntry>()
         val seen = HashSet<String>()
-        val linkRegex = Regex("""<a[^>]+href="(https?://dilib\.vn/[a-z0-9-]+-\d+\.html|/[a-z0-9-]+-\d+\.html)"[^>]*>([\s\S]*?)</a>""", RegexOption.IGNORE_CASE)
+        val linkRegex = Regex(
+            """<a[^>]+href="(https?://dilib\.vn/[a-z0-9-]+-\d+\.html|/[a-z0-9-]+-\d+\.html)"[^>]*>([\s\S]*?)</a>""",
+            RegexOption.IGNORE_CASE
+        )
 
         for (m in linkRegex.findAll(html)) {
-            val href = m.groupValues[1]
-            val rel = href.removePrefix("https://dilib.vn")
-            if (rel.contains("ung-ho-donate") || rel.contains("thu-vien-sach-dien-tu") || rel.contains("ban-quyen")) continue
+            val href = m.groupValues[1].trim()
+            val rel = href
+                .removePrefix("https://dilib.vn")
+                .removePrefix("http://dilib.vn")
+            val lowerRel = rel.lowercase(Locale.ROOT)
+            if (dilibBlockedSlugs.any { lowerRel.contains(it) }) continue
 
             val inner = stripTags(m.groupValues[2]).trim()
-            if (inner.length < 3 || inner.equals("Đọc thêm", true) || inner.equals("Chi tiết", true)) continue
+            if (inner.length < 3 ||
+                inner.equals("Đọc thêm", true) ||
+                inner.equals("Chi tiết", true) ||
+                inner.equals("Tải về", true)
+            ) continue
             val fullUrl = "https://dilib.vn$rel"
             if (!seen.add(fullUrl)) continue
 
@@ -192,91 +260,12 @@ object MultiSourceProviders {
                     genre = "Sách Điện Tử",
                     sizeBytes = 0L,
                     actionUrl = fullUrl,
-                    formatBadge = "EPUB"
+                    formatBadge = "EPUB/PDF"
                 )
             )
         }
         return results
     }
-
-    fun fetchUteBookList(folderPath: String): List<RemoteBookEntry> {
-        val apiUrl = "https://api.github.com/repos/anhvu6803/utebook/contents/$folderPath"
-        val jsonStr = httpGetString(apiUrl) ?: return emptyList()
-        return runCatching {
-            val arr = JSONArray(jsonStr)
-            val list = ArrayList<RemoteBookEntry>(arr.length())
-            val genreLabel = if (folderPath.contains("Tien_Hiep")) "Tiên Hiệp" else "Hệ Thống / Đô Thị"
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                if (o.optString("type") == "dir") {
-                    val rawName = o.getString("name")
-                    val cleanTitle = rawName
-                        .replace("_Dịch_", "")
-                        .replace("_Audio_", "")
-                        .replace("_dịch_", "")
-                        .replace('_', ' ')
-                        .replace(Regex("\\s+"), " ")
-                        .trim()
-                    list.add(
-                        RemoteBookEntry(
-                            source = BookSourceId.GITHUB_UTEBOOK,
-                            title = cleanTitle.ifBlank { rawName },
-                            author = "GitHub UTEBook",
-                            genre = genreLabel,
-                            sizeBytes = 0L,
-                            actionUrl = o.getString("path"),
-                            formatBadge = "TXT"
-                        )
-                    )
-                }
-            }
-            list
-        }.getOrDefault(emptyList())
-    }
-
-    fun fetchGutenbergList(topic: String, query: String, page: Int = 1): List<RemoteBookEntry> {
-        val params = mutableListOf("mime_type=application%2Fepub%2Bzip")
-        if (topic.isNotBlank()) params.add("topic=${URLEncoder.encode(topic, "UTF-8")}")
-        if (query.isNotBlank()) params.add("search=${URLEncoder.encode(query.trim(), "UTF-8")}")
-        if (page > 1) params.add("page=$page")
-        val url = "https://gutendex.com/books/?${params.joinToString("&")}"
-
-        val jsonStr = httpGetString(url) ?: return emptyList()
-        return runCatching {
-            val root = JSONObject(jsonStr)
-            val arr = root.getJSONArray("results")
-            val out = ArrayList<RemoteBookEntry>(arr.length())
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                val formats = o.optJSONObject("formats") ?: continue
-                val epubUrl = formats.optString("application/epub+zip", "")
-                    .ifBlank { formats.optString("application/epub", "") }
-                if (epubUrl.isBlank()) continue
-
-                val title = o.optString("title", "Classic Book")
-                val authorsArr = o.optJSONArray("authors")
-                val author = if (authorsArr != null && authorsArr.length() > 0) {
-                    authorsArr.getJSONObject(0).optString("name", "Project Gutenberg")
-                } else "Project Gutenberg"
-                val dlCount = o.optInt("download_count", 0)
-
-                out.add(
-                    RemoteBookEntry(
-                        source = BookSourceId.GUTENBERG,
-                        title = title,
-                        author = author,
-                        genre = "Kinh Điển ($dlCount lượt tải)",
-                        sizeBytes = 0L,
-                        actionUrl = epubUrl,
-                        formatBadge = "EPUB"
-                    )
-                )
-            }
-            out
-        }.getOrDefault(emptyList())
-    }
-
-    // --- 2. Download & Materialize Any RemoteBookEntry Into a Local File ---
 
     data class DownloadedBookPayload(
         val file: File,
@@ -286,6 +275,7 @@ object MultiSourceProviders {
     )
 
     fun downloadBookToTemp(
+        context: Context,
         cacheDir: File,
         entry: RemoteBookEntry,
         maxTruyenFullChapters: Int = 120,
@@ -307,15 +297,17 @@ object MultiSourceProviders {
                     .takeIf { it in setOf("epub", "pdf", "cbz", "txt") } ?: "epub"
                 val out = File(dlDir, "gh_${System.nanoTime()}.$ext")
                 if (streamUrlToFile(directUrl, out, entry.sizeBytes, null, onProgress)) {
-                    DownloadedBookPayload(out, ext, entry.title, entry.author)
-                } else null
-            }
-
-            BookSourceId.GUTENBERG -> {
-                val out = File(dlDir, "gutenberg_${System.nanoTime()}.epub")
-                if (streamUrlToFile(entry.actionUrl, out, 0L, null, onProgress)) {
-                    DownloadedBookPayload(out, "epub", entry.title, entry.author)
-                } else null
+                    val verifiedExt = verifyDownloadedMagicOrText(out, ext)
+                    if (verifiedExt != null) {
+                        DownloadedBookPayload(out, verifiedExt, entry.title, entry.author)
+                    } else {
+                        out.delete()
+                        null
+                    }
+                } else {
+                    out.delete()
+                    null
+                }
             }
 
             BookSourceId.DILIB_VN -> {
@@ -325,30 +317,40 @@ object MultiSourceProviders {
                     .find(detailHtml)?.groupValues?.get(1)?.let { decodeHtml(it).trim() }
                 val dlLinks = Regex("""href="(/download/[^"]+)"""", RegexOption.IGNORE_CASE)
                     .findAll(detailHtml).map { it.groupValues[1] }.toList()
+                if (dlLinks.isEmpty()) return null
 
-                val epubRel = dlLinks.firstOrNull { it.contains("/epub/", ignoreCase = true) }
-                val pdfRel = dlLinks.firstOrNull { !it.contains("/mobi/", true) && !it.contains("/azw3/", true) && !it.contains("/prc/", true) }
-                val chosenRel = epubRel ?: pdfRel ?: return null
-                val ext = if (epubRel != null) "epub" else "pdf"
-                val out = File(dlDir, "dilib_${System.nanoTime()}.$ext")
+                // Try EPUB link first, then fallback to generic /download/<hash> or PDF
+                val candidates = ArrayList<String>(2)
+                dlLinks.firstOrNull { it.contains("/epub/", ignoreCase = true) }?.let { candidates.add(it) }
+                dlLinks.firstOrNull {
+                    !it.contains("/epub/", true) &&
+                        !it.contains("/mobi/", true) &&
+                        !it.contains("/azw3/", true) &&
+                        !it.contains("/prc/", true)
+                }?.let { candidates.add(it) }
 
-                onProgress(20)
-                if (streamUrlToFile("https://dilib.vn$chosenRel", out, 0L, "https://dilib.vn/", onProgress)) {
-                    // Verify magic bytes (%PDF or PK zip for EPUB)
-                    val head = ByteArray(4)
-                    out.inputStream().use { it.read(head) }
-                    val actualExt = when {
-                        head[0] == 'P'.code.toByte() && head[1] == 'K'.code.toByte() -> "epub"
-                        head[0] == '%'.code.toByte() && head[1] == 'P'.code.toByte() -> "pdf"
-                        else -> ext
+                onProgress(18)
+                for (chosenRel in candidates) {
+                    val tmpOut = File(dlDir, "dilib_${System.nanoTime()}.bin")
+                    if (streamUrlToFile("https://dilib.vn$chosenRel", tmpOut, 0L, entry.actionUrl, onProgress)) {
+                        val realExt = verifyStrictBinaryBookMagic(tmpOut)
+                        if (realExt != null && tmpOut.length() > 1024L) {
+                            val finalOut = File(dlDir, "dilib_${System.nanoTime()}.$realExt")
+                            if (!tmpOut.renameTo(finalOut)) {
+                                tmpOut.copyTo(finalOut, overwrite = true)
+                                tmpOut.delete()
+                            }
+                            return DownloadedBookPayload(
+                                file = finalOut,
+                                ext = realExt,
+                                resolvedTitle = entry.title,
+                                resolvedAuthor = authorMatch?.takeIf { it.isNotBlank() } ?: entry.author
+                            )
+                        }
                     }
-                    if (out.length() > 1024L) {
-                        DownloadedBookPayload(out, actualExt, entry.title, authorMatch ?: entry.author)
-                    } else {
-                        out.delete()
-                        null
-                    }
-                } else null
+                    tmpOut.delete()
+                }
+                null
             }
 
             BookSourceId.TRUYENFULL -> {
@@ -356,8 +358,100 @@ object MultiSourceProviders {
             }
 
             BookSourceId.GITHUB_UTEBOOK -> {
-                downloadUteBookNovel(dlDir, entry, onProgress)
+                downloadUteBookFromCdn(context, dlDir, entry, onProgress)
             }
+        }
+    }
+
+    /**
+     * Strictly verifies PK (EPUB/CBZ zip) or %PDF header so HTML error/quota pages are NEVER imported!
+     */
+    private fun verifyStrictBinaryBookMagic(file: File): String? {
+        if (!file.exists() || file.length() < 512L) return null
+        return runCatching {
+            val head = ByteArray(4)
+            val read = file.inputStream().use { it.read(head) }
+            if (read < 4) return null
+            when {
+                head[0] == 'P'.code.toByte() && head[1] == 'K'.code.toByte() -> "epub"
+                head[0] == '%'.code.toByte() && head[1] == 'P'.code.toByte() &&
+                    head[2] == 'D'.code.toByte() && head[3] == 'F'.code.toByte() -> "pdf"
+                else -> null
+            }
+        }.getOrNull()
+    }
+
+    private fun verifyDownloadedMagicOrText(file: File, requestedExt: String): String? {
+        if (!file.exists() || file.length() < 128L) return null
+        if (requestedExt == "txt") {
+            val sample = runCatching {
+                file.inputStream().bufferedReader(Charsets.UTF_8).use { r ->
+                    val c = CharArray(256)
+                    val n = r.read(c)
+                    if (n > 0) String(c, 0, n) else ""
+                }
+            }.getOrDefault("")
+            if (sample.trimStart().startsWith("<!DOCTYPE html", ignoreCase = true) ||
+                sample.trimStart().startsWith("<html", ignoreCase = true)
+            ) return null
+            return "txt"
+        }
+        val binMagic = verifyStrictBinaryBookMagic(file) ?: return null
+        return if (requestedExt == "cbz" && binMagic == "epub") "cbz" else binMagic
+    }
+
+    private fun downloadUteBookFromCdn(
+        context: Context,
+        dlDir: File,
+        entry: RemoteBookEntry,
+        onProgress: (Int) -> Unit
+    ): DownloadedBookPayload? {
+        onProgress(6)
+        val item = getOrLoadUteCatalog(context).firstOrNull { it.prefix == entry.actionUrl } ?: return null
+        val chapters = item.chapters.take(100)
+        if (chapters.isEmpty()) return null
+
+        val pool = Executors.newFixedThreadPool(4)
+        return try {
+            val results = arrayOfNulls<String>(chapters.size)
+            var done = 0
+            val tasks = chapters.mapIndexed { idx, relChap ->
+                Callable {
+                    val fullPath = "${item.prefix}$relChap"
+                    val encPath = fullPath.split('/').joinToString("/") { Uri.encode(it) }
+                    val rawUrl = "https://raw.githubusercontent.com/anhvu6803/utebook/HEAD/$encPath"
+                    val body = httpGetString(rawUrl)
+                    if (!body.isNullOrBlank()) {
+                        val rawName = relChap.substringAfterLast('/').substringBeforeLast('.')
+                        val heading = if (rawName.startsWith("Chương", true)) {
+                            rawName.replace('_', ' ')
+                        } else {
+                            "Chương ${idx + 1}: ${rawName.replace('_', ' ')}"
+                        }
+                        results[idx] = "$heading\n\n${body.trim()}"
+                    }
+                    synchronized(results) {
+                        done++
+                        onProgress((10 + (done * 86) / chapters.size).coerceIn(10, 97))
+                    }
+                }
+            }
+            pool.invokeAll(tasks)
+
+            val sb = StringBuilder(chapters.size * 4096)
+            for (part in results) {
+                if (!part.isNullOrBlank()) {
+                    sb.append(part).append("\n\n")
+                }
+            }
+            if (sb.length < 120) return null
+
+            val out = File(dlDir, "utebook_${System.nanoTime()}.txt")
+            out.writeText(sb.toString(), Charsets.UTF_8)
+            onProgress(99)
+            DownloadedBookPayload(out, "txt", item.title, "GitHub UTEBook")
+        } finally {
+            pool.shutdownNow()
         }
     }
 
@@ -466,54 +560,6 @@ object MultiSourceProviders {
         return "$normalizedHeading\n\n$cleanText"
     }
 
-    private fun downloadUteBookNovel(
-        dlDir: File,
-        entry: RemoteBookEntry,
-        onProgress: (Int) -> Unit
-    ): DownloadedBookPayload? {
-        onProgress(8)
-        val encRoot = entry.actionUrl.split('/').joinToString("/") { Uri.encode(it) }
-        val volumesJson = httpGetString("https://api.github.com/repos/anhvu6803/utebook/contents/$encRoot") ?: return null
-
-        val txtUrls = ArrayList<Pair<String, String>>() // Pair<Title, DownloadUrl>
-        runCatching {
-            val arr = JSONArray(volumesJson)
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                val type = o.optString("type")
-                if (type == "file" && o.getString("name").endsWith(".txt", true)) {
-                    txtUrls.add(o.getString("name").substringBeforeLast('.') to o.getString("download_url"))
-                } else if (type == "dir" && txtUrls.size < 80) {
-                    val subJson = httpGetString(o.getString("url")) ?: continue
-                    val subArr = JSONArray(subJson)
-                    for (j in 0 until subArr.length()) {
-                        val so = subArr.getJSONObject(j)
-                        if (so.optString("type") == "file" && so.getString("name").endsWith(".txt", true)) {
-                            txtUrls.add(so.getString("name").substringBeforeLast('.') to so.getString("download_url"))
-                        }
-                    }
-                }
-            }
-        }
-        if (txtUrls.isEmpty()) return null
-
-        val target = txtUrls.take(80)
-        val sb = StringBuilder(target.size * 4096)
-        target.forEachIndexed { idx, (chapName, dlUrl) ->
-            val body = httpGetString(dlUrl)
-            if (!body.isNullOrBlank()) {
-                val cleanHeading = if (chapName.startsWith("Chương", true)) chapName.replace('_', ' ') else "Chương ${idx + 1}: ${chapName.replace('_', ' ')}"
-                sb.append(cleanHeading).append("\n\n").append(body.trim()).append("\n\n")
-            }
-            onProgress((15 + ((idx + 1) * 80) / target.size).coerceIn(15, 96))
-        }
-        if (sb.length < 100) return null
-
-        val out = File(dlDir, "utebook_${System.nanoTime()}.txt")
-        out.writeText(sb.toString(), Charsets.UTF_8)
-        return DownloadedBookPayload(out, "txt", entry.title, entry.author)
-    }
-
     private fun streamUrlToFile(
         urlStr: String,
         destFile: File,
@@ -538,12 +584,16 @@ object MultiSourceProviders {
                 if (code in 301..308) {
                     val loc = conn.getHeaderField("Location") ?: break
                     currentUrl = if (loc.startsWith("http")) loc else URL(URL(currentUrl), loc).toString()
+                    conn.disconnect()
                     redirects++
                     if (redirects > 6) break
                 } else break
             }
 
-            if (conn.responseCode != 200) return false
+            if (conn.responseCode != 200) {
+                conn.disconnect()
+                return false
+            }
             val total = conn.contentLengthLong.takeIf { it > 0L } ?: expectedSize.coerceAtLeast(1L)
             var downloaded = 0L
             var lastPct = 1
@@ -585,7 +635,10 @@ object MultiSourceProviders {
             }
             if (conn.responseCode == 200) {
                 conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            } else null
+            } else {
+                conn.disconnect()
+                null
+            }
         }.getOrNull()
     }
 

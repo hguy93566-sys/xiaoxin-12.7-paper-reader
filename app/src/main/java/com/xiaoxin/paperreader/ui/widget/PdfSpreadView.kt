@@ -239,13 +239,25 @@ class PdfSpreadView @JvmOverloads constructor(
         updatePaperColorFilter()
     }
 
-    fun openFile(file: File, initialPage: Int = 0, twoPages: Boolean = false) {
+    fun openFile(file: File, initialPage: Int = 0, twoPages: Boolean = false): Boolean {
         closeDocument()
-        synchronized(renderLock) {
-            pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-            pdfRenderer = PdfRenderer(pfd!!)
-            totalPages = pdfRenderer?.pageCount ?: 0
+        val opened = synchronized(renderLock) {
+            runCatching {
+                val openedPfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+                pfd = openedPfd
+                pdfRenderer = PdfRenderer(openedPfd)
+                totalPages = pdfRenderer?.pageCount ?: 0
+                totalPages > 0
+            }.getOrElse {
+                runCatching { pdfRenderer?.close() }
+                pdfRenderer = null
+                runCatching { pfd?.close() }
+                pfd = null
+                totalPages = 0
+                false
+            }
         }
+        if (!opened) return false
         twoPageMode = twoPages
         currentPage = initialPage.coerceIn(0, (totalPages - 1).coerceAtLeast(0))
         if (twoPageMode && currentPage % 2 == 1) {
@@ -253,6 +265,7 @@ class PdfSpreadView @JvmOverloads constructor(
         }
         resetZoom()
         post { requestSpreadRender() }
+        return true
     }
 
     fun openCbzFile(file: File, initialPage: Int = 0, twoPages: Boolean = false) {

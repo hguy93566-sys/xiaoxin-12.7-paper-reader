@@ -84,17 +84,19 @@ jobs:
       - name: Publish GitHub Release with Direct APK Download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v5.0.${{ github.run_number }}
-          name: "Giấy Mực 12.7 Pro - AI Voice Studio & Tối Ưu 144Hz v5.0 (#${{ github.run_number }})"
+          tag_name: v5.1.${{ github.run_number }}
+          name: "Giấy Mực 12.7 Pro - Bản Siêu Ổn Định & Kho Sách Sạch 100% v5.1 (#${{ github.run_number }})"
           body: |
-            ### 🎙 Giấy Mực 12.7 (v5.0) — Phòng Thu Giọng Đọc Neural AI 22kHz & Tối Ưu Toàn Diện 144Hz
+            ### 🛡 Giấy Mực 12.7 (v5.1) — Bản Rà Quét Chống Crash Toàn Diện & Chuẩn Hóa 100% Link Kho Sách
             
             **Tải trực tiếp file `XiaoxinPaperReader-12.7Pro.apk` ở mục Assets bên dưới (cài đè giữ nguyên 100% sách & tiến độ đọc).**
             
-            #### Nâng cấp mới trong v5.0:
-            - **Phòng Thu 14 Giọng Đọc Neural AI Tiếng Việt (Sherpa-ONNX VITS 22kHz Offline)**: Tích hợp 14 giọng kể chuyện truyền cảm (*Hoài My Nữ Sài Gòn, Ngọc Huyền Đêm Khuya, Mai Phương Hà Nội, Lạc Phi Cổ Trang, Doanh Doanh, Adam Nam Trầm Tiên Hiệp, Nam Phong Hệ Thống, Nam Minh, Thảo Vy 25Hours, cùng Bộ 5 Giọng Studio Đa Nhân Vật Ngọc Lan / Minh Anh / Quang Huy / Thu Hà / Yến Nhi*). Tải 1 chạm ngay trong app, tổng hợp trước 2 câu kế tiếp nối câu 0ms không cần mạng.
-            - **Mở Khóa Trọn Bộ Giọng Google WaveNet / Neural2 Miền Bắc & Miền Nam** (`com.google.android.tts`) + **Bộ Xử Lý Chất Âm Phòng Thu (`🎛 Tự nhiên`, `📻 Radio Đêm Khuya`, `✨ Rõ Nét Lời Thoại`)** + nút **`🔊 Nghe thử giọng`**.
-            - **Tối Ưu Hiệu Năng Cực Đại Cho Xiaoxin Pad Pro 12.7**: Mở khóa màn hình **144Hz** khi cuộn kệ sách & kho truyện, tự hạ xung tiết kiệm pin khi đọc trang tĩnh, lật trang **0ms** không đọc đĩa, trích xuất bìa EPUB trực tiếp trong 3ms khi tải hàng loạt (nhanh gấp 8 lần) và mở rộng bộ đệm RAM 36MB.
+            #### Nâng cấp & rà quét độ ổn định trong v5.1:
+            - **Loại bỏ triệt để kho/link hỏng**: Gỡ bỏ nguồn Gutenberg (`gutendex.com` bị nghẽn mạng tại VN), chuyển toàn bộ **451 bộ UTEBook** sang danh mục Offline tích hợp sẵn tải trực tiếp qua GitHub CDN (không bao giờ dính lỗi giới hạn 403), lọc sạch các trang giới thiệu không phải sách trên Dilib.vn và khóa kiểm tra chữ ký nhị phân `EPUB/PDF` thật cho 100% file tải về.
+            - **Gia cố chống văng ứng dụng (Zero-Crash Hardening)**:
+              - Kiểm tra toàn vẹn metadata mô hình `.onnx` trước khi nạp vào nhân C++ `Sherpa-ONNX` (ngăn lỗi native `exit(-1)` nếu mạng rớt giữa chừng).
+              - Đọc luồng từng dòng 64KB cho file `.TXT` khổng lồ (không bao giờ tràn RAM `OutOfMemoryError` với tiểu thuyết 3.000 chương).
+              - Bọc an toàn `PdfRenderer` với file PDF đặt mật khẩu/lỗi, dọn dẹp `WebView` & `AlertDialog` đúng vòng đời Activity và chuẩn hóa thông báo phát nền Android 14 (`PendingIntent.getBroadcast`).
           files: XiaoxinPaperReader-12.7Pro.apk
           draft: false
           prerelease: false

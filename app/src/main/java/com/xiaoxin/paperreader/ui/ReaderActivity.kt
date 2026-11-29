@@ -121,6 +121,7 @@ class ReaderActivity : AppCompatActivity() {
     private lateinit var narrator: ModernNarratorEngine
     private val ambientEngine = AmbientSoundEngine()
     private var isStudioCollapsed: Boolean = false
+    private var activeVoiceDownloadDialog: AlertDialog? = null
 
     // Sleep Timer (-1 = End of Chapter, 0 = Off, >0 = remaining seconds)
     private var sleepTimerRemainingSec: Int = 0
@@ -314,10 +315,19 @@ class ReaderActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         mainHandler.removeCallbacksAndMessages(null)
+        runCatching {
+            activeVoiceDownloadDialog?.let { if (it.isShowing) it.dismiss() }
+        }
+        activeVoiceDownloadDialog = null
         runCatching { unregisterReceiver(audioServiceReceiver) }
         AudiobookPlaybackService.stopService(this)
         ambientEngine.stop()
         narrator.release()
+        runCatching {
+            binding.webViewReader.stopLoading()
+            binding.webViewReader.removeJavascriptInterface("PaperBridge")
+            binding.webViewReader.destroy()
+        }
         super.onDestroy()
     }
 
@@ -553,7 +563,7 @@ class ReaderActivity : AppCompatActivity() {
                 val url = request?.url?.toString() ?: return false
                 if (url.startsWith("https://book.paperreader.local/")) {
                     val rel = url.removePrefix("https://book.paperreader.local/")
-                    val pathOnly = rel.substringBefore('#')
+                    val pathOnly = Uri.decode(rel.substringBefore('#'))
                     val anchor = rel.substringAfter('#', "")
                     val targetIdx = parsedEpub?.chapters?.indexOfFirst {
                         it.relativePathFromRoot.equals(pathOnly, ignoreCase = true)
@@ -1142,22 +1152,29 @@ class ReaderActivity : AppCompatActivity() {
             .setView(box)
             .setCancelable(false)
             .create()
-        dlg.show()
+        activeVoiceDownloadDialog = dlg
+        if (!isFinishing && !isDestroyed) {
+            dlg.show()
+        }
 
         lifecycleScope.launch {
             val ok = withContext(Dispatchers.IO) {
                 SherpaNeuralVoiceManager.downloadVoicePack(this@ReaderActivity, spec) { pct ->
                     runOnUiThread {
-                        bar.progress = pct
-                        statusTv.text = if (pct < 99) {
-                            "Đang tải mô hình giọng Neural VITS 22kHz: $pct%"
-                        } else {
-                            "Đang giải nén bộ âm vị Tiếng Việt Offline..."
+                        if (!isFinishing && !isDestroyed) {
+                            bar.progress = pct
+                            statusTv.text = if (pct < 99) {
+                                "Đang tải mô hình giọng Neural VITS 22kHz: $pct%"
+                            } else {
+                                "Đang giải nén bộ âm vị Tiếng Việt Offline..."
+                            }
                         }
                     }
                 }
             }
-            if (!isFinishing && dlg.isShowing) dlg.dismiss()
+            runCatching { if (dlg.isShowing) dlg.dismiss() }
+            if (activeVoiceDownloadDialog === dlg) activeVoiceDownloadDialog = null
+            if (isFinishing || isDestroyed) return@launch
             if (ok) {
                 Toast.makeText(
                     this@ReaderActivity,
@@ -1366,11 +1383,20 @@ class ReaderActivity : AppCompatActivity() {
                 binding.pdfSpreadView.readingRulerActive = settings.readingRuler
 
                 if (currentBook.format == BookFormat.PDF) {
-                    binding.pdfSpreadView.openFile(
+                    val okPdf = binding.pdfSpreadView.openFile(
                         file = file,
                         initialPage = currentBook.currentPage,
                         twoPages = isEffectiveTwoPageMode()
                     )
+                    if (!okPdf) {
+                        Toast.makeText(
+                            this,
+                            "Không thể mở file PDF này (file có mật khẩu bảo vệ hoặc bị lỗi định dạng).",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        finish()
+                        return
+                    }
                     binding.tvRunningChapter.text = "Tài liệu PDF"
                 } else {
                     binding.pdfSpreadView.openCbzFile(
@@ -1378,6 +1404,11 @@ class ReaderActivity : AppCompatActivity() {
                         initialPage = currentBook.currentPage,
                         twoPages = isEffectiveTwoPageMode()
                     )
+                    if (binding.pdfSpreadView.totalPages <= 0) {
+                        Toast.makeText(this, "File truyện tranh CBZ trống hoặc bị lỗi.", Toast.LENGTH_LONG).show()
+                        finish()
+                        return
+                    }
                     binding.tvRunningChapter.text = "Truyện tranh CBZ"
                 }
 
@@ -1444,11 +1475,16 @@ class ReaderActivity : AppCompatActivity() {
 
         if (currentBook.format == BookFormat.EPUB) {
             val epub = parsedEpub ?: return
-            if (epub.chapters.isEmpty()) return
+            if (epub.chapters.isEmpty()) {
+                Toast.makeText(this, "File EPUB này không có chương nội dung hợp lệ.", Toast.LENGTH_LONG).show()
+                finish()
+                return
+            }
             currentChapterIndex = chapterIndex.coerceIn(0, epub.chapters.lastIndex)
             val chap = epub.chapters[currentChapterIndex]
             binding.tvRunningChapter.text = chap.title
-            binding.webViewReader.loadUrl("https://book.paperreader.local/${chap.relativePathFromRoot}")
+            val encodedRel = chap.relativePathFromRoot.split('/').joinToString("/") { Uri.encode(it) }
+            binding.webViewReader.loadUrl("https://book.paperreader.local/$encodedRel")
         } else if (currentBook.format == BookFormat.TXT) {
             val txt = parsedTxt ?: return
             if (txt.chapters.isEmpty()) return
@@ -1722,6 +1758,7 @@ class ReaderActivity : AppCompatActivity() {
         @JavascriptInterface
         fun onPaginationUpdated(page: Int, totalPages: Int) {
             runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
                 currentPageInChapter = page.coerceAtLeast(0)
                 totalPagesInChapter = totalPages.coerceAtLeast(1)
                 updateRunningLabelsAndScrubber()
@@ -1732,6 +1769,7 @@ class ReaderActivity : AppCompatActivity() {
         @JavascriptInterface
         fun onSelectionChanged(selected: String) {
             runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
                 currentSelectedText = selected.trim()
                 binding.selectionBar.visibility =
                     if (currentSelectedText.length >= 2) View.VISIBLE else View.GONE

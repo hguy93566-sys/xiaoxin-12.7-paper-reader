@@ -41,12 +41,17 @@ class AudiobookPlaybackService : Service() {
         const val EXTRA_SUBTITLE = "extra_subtitle"
         const val EXTRA_IS_PLAYING = "extra_is_playing"
 
+        @Volatile
+        private var isServiceActive: Boolean = false
+
         fun updateNotification(
             context: Context,
             bookTitle: String,
             subtitle: String,
             isPlaying: Boolean
         ) {
+            // Prevent Android 12-14 ForegroundServiceStartNotAllowedException if paused while service isn't active
+            if (!isPlaying && !isServiceActive) return
             val intent = Intent(context, AudiobookPlaybackService::class.java).apply {
                 action = ACTION_UPDATE_OR_START
                 putExtra(EXTRA_TITLE, bookTitle)
@@ -54,7 +59,7 @@ class AudiobookPlaybackService : Service() {
                 putExtra(EXTRA_IS_PLAYING, isPlaying)
             }
             runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !isServiceActive) {
                     context.startForegroundService(intent)
                 } else {
                     context.startService(intent)
@@ -75,6 +80,7 @@ class AudiobookPlaybackService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        isServiceActive = true
         ensureChannel()
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PaperReader:AudiobookLock").apply {
@@ -165,9 +171,12 @@ class AudiobookPlaybackService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        fun serviceActionPi(act: String, reqCode: Int): PendingIntent {
-            val i = Intent(this, AudiobookPlaybackService::class.java).apply { action = act }
-            return PendingIntent.getService(
+        fun broadcastActionPi(cmd: String, reqCode: Int): PendingIntent {
+            val i = Intent(BROADCAST_CONTROL).apply {
+                setPackage(packageName)
+                putExtra(EXTRA_CMD, cmd)
+            }
+            return PendingIntent.getBroadcast(
                 this,
                 reqCode,
                 i,
@@ -185,10 +194,10 @@ class AudiobookPlaybackService : Service() {
             .setContentIntent(contentPi)
             .setOngoing(isPlaying)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .addAction(android.R.drawable.ic_media_previous, "Câu trước", serviceActionPi(CMD_PREV, 11))
-            .addAction(playPauseIcon, playPauseLabel, serviceActionPi(CMD_TOGGLE_PLAY, 12))
-            .addAction(android.R.drawable.ic_media_next, "Câu tiếp", serviceActionPi(CMD_NEXT, 13))
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Tắt", serviceActionPi(CMD_STOP, 14))
+            .addAction(android.R.drawable.ic_media_previous, "Câu trước", broadcastActionPi(CMD_PREV, 11))
+            .addAction(playPauseIcon, playPauseLabel, broadcastActionPi(CMD_TOGGLE_PLAY, 12))
+            .addAction(android.R.drawable.ic_media_next, "Câu tiếp", broadcastActionPi(CMD_NEXT, 13))
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Tắt", broadcastActionPi(CMD_STOP, 14))
             .setStyle(
                 MediaStyle()
                     .setMediaSession(mediaSession?.sessionToken)
@@ -237,6 +246,7 @@ class AudiobookPlaybackService : Service() {
     }
 
     override fun onDestroy() {
+        isServiceActive = false
         releaseWakeLock()
         runCatching {
             mediaSession?.isActive = false

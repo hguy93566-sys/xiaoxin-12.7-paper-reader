@@ -5,7 +5,10 @@ import com.xiaoxin.paperreader.model.TocEntry
 import com.xiaoxin.paperreader.storage.BookMemoryCache
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedReader
 import java.io.File
+import java.io.FileInputStream
+import java.io.InputStreamReader
 import java.nio.ByteBuffer
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
@@ -31,7 +34,6 @@ object TxtParser {
         val memKey = "$bookId:${file.lastModified()}:${file.length()}"
         BookMemoryCache.getParsedBook<ParsedTxt>(memKey)?.let { return it }
 
-        // Check fast binary/JSON disk cache
         val cacheFile = context?.let {
             val dir = File(it.cacheDir, "txt_fast_v2").apply { mkdirs() }
             File(dir, "${bookId}_${file.lastModified()}_${file.length()}.json")
@@ -45,45 +47,30 @@ object TxtParser {
                     val o = arr.getJSONObject(i)
                     chaps.add(TxtChapter(i, o.getString("t"), o.getString("h")))
                 }
-                val parsed = ParsedTxt(chaps, chaps.map { TocEntry(it.title, it.index) })
-                BookMemoryCache.putParsedBook(memKey, parsed)
-                return parsed
-            }
-        }
-
-        val text = readSmartCharset(file).replace("\r\n", "\n").replace('\r', '\n')
-        val lines = text.split('\n')
-
-        val rawChapters = ArrayList<Pair<String, MutableList<String>>>()
-        var currentTitle = "Phần mở đầu"
-        var currentLines = ArrayList<String>()
-
-        for (line in lines) {
-            val trimmed = line.trim()
-            if (trimmed.length in 3..110 && headingRegex.matches(trimmed)) {
-                if (currentLines.any { it.isNotBlank() }) {
-                    rawChapters.add(currentTitle to currentLines)
+                if (chaps.isNotEmpty()) {
+                    val parsed = ParsedTxt(chaps, chaps.map { TocEntry(it.title, it.index) })
+                    BookMemoryCache.putParsedBook(memKey, parsed)
+                    return parsed
                 }
-                currentTitle = trimmed
-                currentLines = ArrayList()
-            } else {
-                currentLines.add(line)
             }
         }
-        if (currentLines.any { it.isNotBlank() } || rawChapters.isEmpty()) {
-            rawChapters.add(currentTitle to currentLines)
-        }
 
-        val finalChapters = ArrayList<TxtChapter>(rawChapters.size)
-        for ((title, chapLines) in rawChapters) {
-            val chunks = chunkParagraphs(chapLines, maxChars = 34_000)
+        // Stream line-by-line (64KB buffer) to prevent OutOfMemoryError on massive 30MB+ web novels!
+        val finalChapters = ArrayList<TxtChapter>()
+        var currentTitle = "Phần mở đầu"
+        val currentParagraphs = ArrayList<String>(256)
+        var sawMultipleChapters = false
+
+        fun flushChapter(title: String, lines: List<String>, isSingleUntitled: Boolean) {
+            if (lines.isEmpty() && finalChapters.isNotEmpty()) return
+            val chunks = chunkParagraphs(lines, maxChars = 34_000)
             chunks.forEachIndexed { subIdx, chunkHtml ->
                 val chapTitle = if (chunks.size > 1 && subIdx > 0) {
                     "$title (${subIdx + 1})"
+                } else if (isSingleUntitled) {
+                    if (chunks.size == 1) file.nameWithoutExtension else "Phần ${subIdx + 1}"
                 } else {
-                    if (rawChapters.size == 1 && title == "Phần mở đầu") {
-                        if (chunks.size == 1) file.nameWithoutExtension else "Phần ${subIdx + 1}"
-                    } else title
+                    title
                 }
                 finalChapters.add(
                     TxtChapter(
@@ -95,12 +82,53 @@ object TxtParser {
             }
         }
 
+        val (charset, skipBytes) = detectFileCharsetAndBom(file)
+        runCatching {
+            FileInputStream(file).use { fis ->
+                if (skipBytes > 0) fis.skip(skipBytes.toLong())
+                BufferedReader(InputStreamReader(fis, charset), 65_536).use { reader ->
+                    var rawLine: String?
+                    while (reader.readLine().also { rawLine = it } != null) {
+                        val trimmed = rawLine!!.trim()
+                        if (trimmed.isEmpty()) continue
+                        if (trimmed.length in 3..110 && headingRegex.matches(trimmed)) {
+                            if (currentParagraphs.isNotEmpty()) {
+                                sawMultipleChapters = true
+                                flushChapter(currentTitle, currentParagraphs, isSingleUntitled = false)
+                                currentParagraphs.clear()
+                            }
+                            currentTitle = trimmed
+                        } else {
+                            currentParagraphs.add(trimmed)
+                        }
+                    }
+                }
+            }
+        }
+
+        flushChapter(
+            title = currentTitle,
+            lines = currentParagraphs,
+            isSingleUntitled = !sawMultipleChapters && currentTitle == "Phần mở đầu"
+        )
+        currentParagraphs.clear()
+
+        if (finalChapters.isEmpty()) {
+            finalChapters.add(
+                TxtChapter(
+                    index = 0,
+                    title = file.nameWithoutExtension,
+                    htmlBody = "<h2>${escapeHtml(file.nameWithoutExtension)}</h2><p>(Nội dung trống)</p>"
+                )
+            )
+        }
+
         val toc = finalChapters.map { TocEntry(it.title, it.index) }
         val parsed = ParsedTxt(finalChapters, toc)
         BookMemoryCache.putParsedBook(memKey, parsed)
 
-        // Save fast disk cache for <8ms cold reopen
-        if (cacheFile != null) {
+        // Only write JSON disk cache for medium-sized TXT files (< 5MB) to avoid heap/disk bloat
+        if (cacheFile != null && file.length() <= 5L * 1024L * 1024L) {
             runCatching {
                 val arr = JSONArray()
                 finalChapters.forEach { c ->
@@ -121,8 +149,7 @@ object TxtParser {
         val sb = StringBuilder(minOf(maxChars + 512, 16_384))
         var charCount = 0
 
-        for (raw in lines) {
-            val line = raw.trim()
+        for (line in lines) {
             if (line.isEmpty()) continue
             if (charCount + line.length > maxChars && sb.isNotEmpty()) {
                 result.add(sb.toString())
@@ -153,42 +180,55 @@ object TxtParser {
         return sb.toString()
     }
 
-    private fun readSmartCharset(file: File): String {
-        val bytes = file.readBytes()
-        if (bytes.size >= 3 &&
-            bytes[0] == 0xEF.toByte() &&
-            bytes[1] == 0xBB.toByte() &&
-            bytes[2] == 0xBF.toByte()
+    private fun detectFileCharsetAndBom(file: File): Pair<Charset, Int> {
+        val head = ByteArray(8192)
+        val n = runCatching {
+            FileInputStream(file).use { it.read(head) }
+        }.getOrDefault(-1)
+        if (n <= 0) return Charsets.UTF_8 to 0
+
+        if (n >= 3 &&
+            head[0] == 0xEF.toByte() &&
+            head[1] == 0xBB.toByte() &&
+            head[2] == 0xBF.toByte()
         ) {
-            return String(bytes, 3, bytes.size - 3, Charsets.UTF_8)
+            return Charsets.UTF_8 to 3
         }
-        if (bytes.size >= 2 &&
-            bytes[0] == 0xFF.toByte() &&
-            bytes[1] == 0xFE.toByte()
+        if (n >= 2 &&
+            head[0] == 0xFF.toByte() &&
+            head[1] == 0xFE.toByte()
         ) {
-            return String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
+            return Charsets.UTF_16LE to 2
         }
-        if (bytes.size >= 2 &&
-            bytes[0] == 0xFE.toByte() &&
-            bytes[1] == 0xFF.toByte()
+        if (n >= 2 &&
+            head[0] == 0xFE.toByte() &&
+            head[1] == 0xFF.toByte()
         ) {
-            return String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
+            return Charsets.UTF_16BE to 2
         }
 
-        val sampleLen = bytes.size.coerceAtMost(16_384)
+        // Trim trailing incomplete multi-byte UTF-8 sequence at boundary of 8KB sample
+        var checkLen = n
+        while (checkLen > maxOf(0, n - 4) && (head[checkLen - 1].toInt() and 0xC0) == 0x80) {
+            checkLen--
+        }
+        if (checkLen > 0 && (head[checkLen - 1].toInt() and 0x80) != 0) {
+            checkLen--
+        }
+
         val isUtf8 = runCatching {
             val decoder = Charsets.UTF_8.newDecoder()
                 .onMalformedInput(CodingErrorAction.REPORT)
                 .onUnmappableCharacter(CodingErrorAction.REPORT)
-            decoder.decode(ByteBuffer.wrap(bytes, 0, sampleLen))
+            decoder.decode(ByteBuffer.wrap(head, 0, checkLen.coerceAtLeast(0)))
             true
         }.getOrDefault(false)
 
         return if (isUtf8) {
-            String(bytes, Charsets.UTF_8)
+            Charsets.UTF_8 to 0
         } else {
             val fallback = runCatching { Charset.forName("windows-1258") }.getOrDefault(Charsets.ISO_8859_1)
-            String(bytes, fallback)
+            fallback to 0
         }
     }
 }

@@ -48,7 +48,7 @@
                     android:layout_height="wrap_content"
                     android:fontFamily="serif"
                     android:letterSpacing="0.04"
-                    android:text="SIÊU KHO SÁCH ĐA NGUỒN  •  v5.0"
+                    android:text="SIÊU KHO SÁCH ĐA NGUỒN  •  v5.1"
                     android:textColor="#1A1A18"
                     android:textSize="19.5sp"
                     android:textStyle="bold" />
@@ -61,7 +61,7 @@
                     android:ellipsize="end"
                     android:fontFamily="serif"
                     android:maxLines="1"
-                    android:text="5 nguồn sách lớn • Hỗ trợ tải lẻ 1 chạm hoặc Tải Tất Cả hàng loạt chạy nền"
+                    android:text="4 kho sách tiếng Việt đã xác thực sống 100% • Tải 1 chạm hoặc Tải Tất Cả chạy nền"
                     android:textColor="#636159"
                     android:textSize="12sp" />
             </LinearLayout>
@@ -229,25 +229,11 @@
                     android:id="@+id/srcUteBook"
                     android:layout_width="wrap_content"
                     android:layout_height="36dp"
-                    android:layout_marginEnd="8dp"
                     android:background="@drawable/bg_eink_outline_button"
                     android:gravity="center"
                     android:paddingStart="14dp"
                     android:paddingEnd="14dp"
-                    android:text="⚡ GitHub UTEBook (Hệ Thống)"
-                    android:textColor="#1A1A18"
-                    android:textSize="12.5sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/srcGutenberg"
-                    android:layout_width="wrap_content"
-                    android:layout_height="36dp"
-                    android:background="@drawable/bg_eink_outline_button"
-                    android:gravity="center"
-                    android:paddingStart="14dp"
-                    android:paddingEnd="14dp"
-                    android:text="🌍 Gutenberg (70.000+ EPUB)"
+                    android:text="⚡ GitHub UTEBook (451 bộ)"
                     android:textColor="#1A1A18"
                     android:textSize="12.5sp"
                     android:textStyle="bold" />

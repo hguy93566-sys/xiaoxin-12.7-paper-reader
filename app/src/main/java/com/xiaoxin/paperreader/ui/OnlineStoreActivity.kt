@@ -147,9 +147,8 @@ class OnlineStoreActivity : AppCompatActivity(), BatchDownloadManager.Listener {
         val sourcePairs = listOf(
             BookSourceId.GITHUB_EPUB to binding.srcGithubEpub,
             BookSourceId.TRUYENFULL to binding.srcTruyenFull,
-            BookSourceId.DILIB_VN to binding.srcDilib,
             BookSourceId.GITHUB_UTEBOOK to binding.srcUteBook,
-            BookSourceId.GUTENBERG to binding.srcGutenberg
+            BookSourceId.DILIB_VN to binding.srcDilib
         )
         for ((src, view) in sourcePairs) {
             view.setOnClickListener {
@@ -297,11 +296,24 @@ class OnlineStoreActivity : AppCompatActivity(), BatchDownloadManager.Listener {
             return
         }
 
+        if (activeSource == BookSourceId.GITHUB_UTEBOOK) {
+            binding.btnPrevSourcePage.visibility = View.GONE
+            binding.btnNextSourcePage.visibility = View.GONE
+            fetchJob = lifecycleScope.launch {
+                val loadedUte = withContext(Dispatchers.IO) {
+                    MultiSourceProviders.fetchUteBookEntries(this@OnlineStoreActivity, selectedCategoryId)
+                }
+                cachedRemoteSourceList = loadedUte
+                filterLocalOrCachedList()
+            }
+            return
+        }
+
         val queryRaw = binding.etStoreSearch.text?.toString()?.trim().orEmpty()
         binding.tvStoreResultCount.text = "⏳ Đang kết nối ${activeSource.shortName} (Trang $remotePage)..."
         binding.tvStoreEmpty.visibility = View.GONE
 
-        val supportsPaging = activeSource in setOf(BookSourceId.TRUYENFULL, BookSourceId.DILIB_VN, BookSourceId.GUTENBERG)
+        val supportsPaging = activeSource in setOf(BookSourceId.TRUYENFULL, BookSourceId.DILIB_VN)
         binding.btnPrevSourcePage.visibility = if (supportsPaging && remotePage > 1) View.VISIBLE else View.GONE
         binding.btnNextSourcePage.visibility = if (supportsPaging) View.VISIBLE else View.GONE
 
@@ -310,25 +322,17 @@ class OnlineStoreActivity : AppCompatActivity(), BatchDownloadManager.Listener {
                 when (activeSource) {
                     BookSourceId.TRUYENFULL -> MultiSourceProviders.fetchTruyenFullList(selectedCategoryId, queryRaw, remotePage)
                     BookSourceId.DILIB_VN -> MultiSourceProviders.fetchDilibList(selectedCategoryId, queryRaw, remotePage)
-                    BookSourceId.GITHUB_UTEBOOK -> MultiSourceProviders.fetchUteBookList(selectedCategoryId).map {
-                        it.copy(searchKey = stripVietnamese("${it.title} ${it.author} ${it.genre}"))
-                    }
-                    BookSourceId.GUTENBERG -> MultiSourceProviders.fetchGutenbergList(selectedCategoryId, queryRaw, remotePage)
-                    BookSourceId.GITHUB_EPUB -> emptyList()
+                    BookSourceId.GITHUB_UTEBOOK, BookSourceId.GITHUB_EPUB -> emptyList()
                 }
             }
 
             cachedRemoteSourceList = fetched
-            if (activeSource == BookSourceId.GITHUB_UTEBOOK) {
-                filterLocalOrCachedList()
-            } else {
-                displayedBooks = fetched
-                binding.tvStoreResultCount.text =
-                    "Nguồn ${activeSource.shortName} • Trang $remotePage • Tìm thấy ${fetched.size} đầu sách (Bấm ⬇ Tải tất cả để gom hàng loạt)"
-                binding.tvStoreEmpty.visibility = if (fetched.isEmpty()) View.VISIBLE else View.GONE
-                adapter.submit(fetched, theme)
-                binding.rvStoreNovels.scrollToPosition(0)
-            }
+            displayedBooks = fetched
+            binding.tvStoreResultCount.text =
+                "Nguồn ${activeSource.shortName} • Trang $remotePage • Tìm thấy ${fetched.size} đầu sách (Bấm ⬇ Tải tất cả để gom hàng loạt)"
+            binding.tvStoreEmpty.visibility = if (fetched.isEmpty()) View.VISIBLE else View.GONE
+            adapter.submit(fetched, theme)
+            binding.rvStoreNovels.scrollToPosition(0)
         }
     }
 
@@ -467,16 +471,21 @@ class OnlineStoreActivity : AppCompatActivity(), BatchDownloadManager.Listener {
 
         lifecycleScope.launch {
             val imported = withContext(Dispatchers.IO) {
-                val payload = MultiSourceProviders.downloadBookToTemp(
-                    cacheDir = cacheDir,
-                    entry = entry,
-                    maxTruyenFullChapters = 120
-                ) { pct ->
-                    singleDownloadingMap[key] = pct
-                    launch(Dispatchers.Main) {
-                        adapter.notifyItemChangedByUrl(key)
+                val payload = runCatching {
+                    MultiSourceProviders.downloadBookToTemp(
+                        context = this@OnlineStoreActivity,
+                        cacheDir = cacheDir,
+                        entry = entry,
+                        maxTruyenFullChapters = 120
+                    ) { pct ->
+                        singleDownloadingMap[key] = pct
+                        launch(Dispatchers.Main) {
+                            if (!isFinishing && !isDestroyed) {
+                                adapter.notifyItemChangedByUrl(key)
+                            }
+                        }
                     }
-                }
+                }.getOrNull()
                 if (payload != null) {
                     repository.importDownloadedFile(
                         tempFile = payload.file,
@@ -603,6 +612,7 @@ class OnlineStoreActivity : AppCompatActivity(), BatchDownloadManager.Listener {
 
         Toast.makeText(this, "Đang quét kho GitHub $cleanRepo...", Toast.LENGTH_SHORT).show()
         lifecycleScope.launch {
+            var rateLimited = false
             val foundEntries = withContext(Dispatchers.IO) {
                 runCatching {
                     val api = "https://api.github.com/repos/$cleanRepo/git/trees/HEAD?recursive=1"
@@ -610,6 +620,11 @@ class OnlineStoreActivity : AppCompatActivity(), BatchDownloadManager.Listener {
                         connectTimeout = 10_000
                         readTimeout = 15_000
                         setRequestProperty("User-Agent", "Mozilla/5.0")
+                    }
+                    if (conn.responseCode == 403) {
+                        rateLimited = true
+                        conn.disconnect()
+                        return@runCatching null
                     }
                     val root = JSONObject(conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
                     val tree = root.getJSONArray("tree")
@@ -649,7 +664,14 @@ class OnlineStoreActivity : AppCompatActivity(), BatchDownloadManager.Listener {
                 }.getOrNull()
             }
 
-            if (foundEntries.isNullOrEmpty()) {
+            if (isFinishing || isDestroyed) return@launch
+            if (rateLimited) {
+                Toast.makeText(
+                    this@OnlineStoreActivity,
+                    "GitHub API đang giới hạn quét tự động (60 lần/giờ). Bạn có thể dán thẳng link file .epub/.txt hoặc tải không giới hạn ở 4 kho chính!",
+                    Toast.LENGTH_LONG
+                ).show()
+            } else if (foundEntries.isNullOrEmpty()) {
                 Toast.makeText(this@OnlineStoreActivity, "Không tìm thấy file sách trong $cleanRepo", Toast.LENGTH_LONG).show()
             } else {
                 saveCustomEntries(foundEntries)
@@ -739,9 +761,8 @@ class OnlineStoreActivity : AppCompatActivity(), BatchDownloadManager.Listener {
         val srcPairs = listOf(
             BookSourceId.GITHUB_EPUB to binding.srcGithubEpub,
             BookSourceId.TRUYENFULL to binding.srcTruyenFull,
-            BookSourceId.DILIB_VN to binding.srcDilib,
             BookSourceId.GITHUB_UTEBOOK to binding.srcUteBook,
-            BookSourceId.GUTENBERG to binding.srcGutenberg
+            BookSourceId.DILIB_VN to binding.srcDilib
         )
         for ((src, tv) in srcPairs) {
             if (activeSource == src) styleSolid(tv, theme) else styleOutline(tv, theme)

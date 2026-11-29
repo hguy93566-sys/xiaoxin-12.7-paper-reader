@@ -126,14 +126,17 @@ object BatchDownloadManager {
                 notifyItem(key, 1)
                 broadcastSnapshot()
 
-                val payload = MultiSourceProviders.downloadBookToTemp(
-                    cacheDir = appCtx.cacheDir,
-                    entry = next,
-                    maxTruyenFullChapters = 100
-                ) { pct ->
-                    itemProgressMap[key] = pct
-                    notifyItem(key, pct)
-                }
+                val payload = runCatching {
+                    MultiSourceProviders.downloadBookToTemp(
+                        context = appCtx,
+                        cacheDir = appCtx.cacheDir,
+                        entry = next,
+                        maxTruyenFullChapters = 100
+                    ) { pct ->
+                        itemProgressMap[key] = pct
+                        notifyItem(key, pct)
+                    }
+                }.getOrNull()
 
                 val imported = if (payload != null) {
                     repo.importDownloadedFile(

@@ -57,6 +57,12 @@ class ModernNarratorEngine(
     private val fetchExecutor = Executors.newFixedThreadPool(2)
     private val neuralSynthExecutor = Executors.newSingleThreadExecutor()
     private val audioStreamExecutor = Executors.newSingleThreadExecutor()
+
+    private fun safeSubmit(exec: java.util.concurrent.ExecutorService, task: () -> Unit) {
+        if (!exec.isShutdown) {
+            runCatching { exec.execute(task) }
+        }
+    }
     private val cacheDir = File(appContext.cacheDir, "tts_cloud_mp3").apply { mkdirs() }
     private val playbackGen = AtomicInteger(0)
 
@@ -235,7 +241,7 @@ class ModernNarratorEngine(
 
         val spec = SherpaNeuralVoiceManager.findSpec(voiceMode)
         if (spec != null && SherpaNeuralVoiceManager.isPackInstalled(appContext, spec)) {
-            neuralSynthExecutor.execute {
+            safeSubmit(neuralSynthExecutor) {
                 val pcm = SherpaNeuralVoiceManager.synthesizeSentence(
                     context = appContext,
                     spec = spec,
@@ -251,7 +257,7 @@ class ModernNarratorEngine(
         }
 
         if (voiceMode == VOICE_CLOUD_VI) {
-            fetchExecutor.execute {
+            safeSubmit(fetchExecutor) {
                 val mp3 = fetchOrCacheCloudMp3(previewLine)
                 mainHandler.post {
                     if (playbackGen.get() != gen) return@post
@@ -396,7 +402,7 @@ class ModernNarratorEngine(
                 playNeuralPcm(cachedNow, line, idx, gen, isPreviewOnly = false)
                 prefetchNextNeuralSentences(neuralSpec, idx, gen)
             } else {
-                neuralSynthExecutor.execute {
+                safeSubmit(neuralSynthExecutor) {
                     val synthesized = neuralPcmCache.get(curKey)
                         ?: SherpaNeuralVoiceManager.synthesizeSentence(
                             context = appContext,
@@ -406,7 +412,7 @@ class ModernNarratorEngine(
                             tonePreset = voiceTone
                         )?.also { neuralPcmCache.put(curKey, it) }
 
-                    if (playbackGen.get() != gen || !isPlaying) return@execute
+                    if (playbackGen.get() != gen || !isPlaying) return@safeSubmit
                     if (synthesized != null) {
                         playNeuralPcm(synthesized, line, idx, gen, isPreviewOnly = false)
                         prefetchNextNeuralSentences(neuralSpec, idx, gen)
@@ -424,15 +430,15 @@ class ModernNarratorEngine(
 
         // Path 2: Google Cloud AI Vietnamese with 3-sentence lookahead prefetch
         if (voiceMode == VOICE_CLOUD_VI) {
-            fetchExecutor.execute {
+            safeSubmit(fetchExecutor) {
                 val mp3 = fetchOrCacheCloudMp3(line)
-                if (playbackGen.get() != gen || !isPlaying) return@execute
+                if (playbackGen.get() != gen || !isPlaying) return@safeSubmit
 
                 for (ahead in 1..3) {
                     val nextIdx = idx + ahead
                     if (nextIdx in sentences.indices) {
                         val nextLine = sentences[nextIdx]
-                        fetchExecutor.execute { fetchOrCacheCloudMp3(nextLine) }
+                        safeSubmit(fetchExecutor) { fetchOrCacheCloudMp3(nextLine) }
                     }
                 }
 
@@ -459,8 +465,8 @@ class ModernNarratorEngine(
                 val nextLine = sentences[nextIdx]
                 val key = neuralCacheKey(spec.id, speed, voiceTone, nextLine)
                 if (neuralPcmCache.get(key) == null) {
-                    neuralSynthExecutor.execute {
-                        if (playbackGen.get() != gen && !isPlaying) return@execute
+                    safeSubmit(neuralSynthExecutor) {
+                        if (playbackGen.get() != gen && !isPlaying) return@safeSubmit
                         if (neuralPcmCache.get(key) == null) {
                             SherpaNeuralVoiceManager.synthesizeSentence(
                                 context = appContext,
@@ -483,8 +489,8 @@ class ModernNarratorEngine(
         gen: Int,
         isPreviewOnly: Boolean
     ) {
-        audioStreamExecutor.execute {
-            if (playbackGen.get() != gen || (!isPlaying && !isPreviewOnly)) return@execute
+        safeSubmit(audioStreamExecutor) {
+            if (playbackGen.get() != gen || (!isPlaying && !isPreviewOnly)) return@safeSubmit
             val samples = pcm.pcm16
             val sr = pcm.sampleRate
             val totalFrames = samples.size
