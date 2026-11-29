@@ -246,6 +246,67 @@ class LibraryRepository(private val context: Context) {
     fun getCustomFontFile(): File? =
         File(context.filesDir, "custom_fonts/custom_user_font.ttf").takeIf { it.exists() }
 
+    fun importDownloadedFile(
+        tempFile: File,
+        extHint: String,
+        fallbackTitle: String,
+        fallbackAuthor: String
+    ): BookItem? {
+        if (!tempFile.exists() || tempFile.length() < 64L) return null
+        val format = when (extHint.lowercase()) {
+            "epub" -> BookFormat.EPUB
+            "pdf" -> BookFormat.PDF
+            "cbz" -> BookFormat.CBZ
+            else -> BookFormat.TXT
+        }
+        val ext = extHint.lowercase().ifBlank { "epub" }
+        val bookId = UUID.randomUUID().toString().take(12)
+        val booksDir = File(context.filesDir, "books").apply { mkdirs() }
+        val coversDir = File(context.filesDir, "covers").apply { mkdirs() }
+        val destFile = File(booksDir, "$bookId.$ext")
+
+        tempFile.copyTo(destFile, overwrite = true)
+        runCatching { tempFile.delete() }
+
+        var title = fallbackTitle.trim().ifBlank { "Tiểu thuyết mới" }
+        var author = fallbackAuthor.trim().ifBlank { "Khuyết Danh" }
+        var coverPath: String? = null
+        var totalPages = 1
+        var wordEstimate = (destFile.length() / 12L).toInt().coerceIn(1500, 600_000)
+
+        if (format == BookFormat.EPUB) {
+            runCatching {
+                val parsed = EpubParser.parse(context, bookId, destFile)
+                if (parsed.title.isNotBlank() && parsed.title.contains(' ')) title = parsed.title
+                if (parsed.author.isNotBlank()) author = parsed.author
+                parsed.coverFile?.let { srcCover ->
+                    val outCover = File(coversDir, "$bookId.jpg")
+                    srcCover.copyTo(outCover, overwrite = true)
+                    coverPath = outCover.absolutePath
+                }
+                totalPages = parsed.chapters.size.coerceAtLeast(1)
+            }
+        }
+
+        val item = BookItem(
+            id = bookId,
+            title = title,
+            author = author,
+            format = format,
+            localFilePath = destFile.absolutePath,
+            coverColorHex = clothColors[Math.abs(bookId.hashCode()) % clothColors.size],
+            coverImagePath = coverPath,
+            totalPages = totalPages,
+            wordCountEstimate = wordEstimate,
+            addedAt = System.currentTimeMillis(),
+            lastReadAt = System.currentTimeMillis()
+        )
+        val current = getBooks().toMutableList()
+        current.add(0, item)
+        saveBooks(current, async = false)
+        return item
+    }
+
     fun importFromUri(uri: Uri): BookItem? {
         val resolver = context.contentResolver
         val displayName = queryDisplayName(uri) ?: "sach_moi_${System.currentTimeMillis()}.txt"

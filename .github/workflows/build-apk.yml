@@ -73,19 +73,17 @@ jobs:
       - name: Publish GitHub Release with Direct APK Download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.0.${{ github.run_number }}
-          name: "Giấy Mực 12.7 Pro - Bản Audiobook AI Hiện Đại v3.0 (#${{ github.run_number }})"
+          tag_name: v3.5.${{ github.run_number }}
+          name: "Giấy Mực 12.7 Pro - Bản Kho Truyện Xuyên Không GitHub v3.5 (#${{ github.run_number }})"
           body: |
-            ### 🎧 Giấy Mực 12.7 (v3.0) — Phòng Nghe Sách AI Hiện Đại & Đọc Sách E-Ink 144Hz
+            ### 🌌 Giấy Mực 12.7 (v3.5) — Kho Tiểu Thuyết Xuyên Không & Tiên Hiệp Online Từ GitHub
             
-            **Tải trực tiếp file `XiaoxinPaperReader-12.7Pro.apk` ở mục Assets bên dưới (cài đè trực tiếp giữ nguyên tủ sách & tiến độ).**
+            **Tải trực tiếp file `XiaoxinPaperReader-12.7Pro.apk` ở mục Assets bên dưới (cài đè trực tiếp giữ nguyên dữ liệu).**
             
-            #### Tính năng Nghe Sách Hiện Đại mới trong v3.0 (Tổng hợp tinh hoa Speechify, Audible, Fonos, ElevenLabs Reader):
-            - **Đồng bộ Karaoke Câu & Từ + Tự Lật Trang (`Live Karaoke Sync`)**: Tự động tô sáng câu và từ đang được đọc ngay trên mặt giấy E-Ink, tự động lật sang trang kế tiếp khi giọng đọc chạm cuối trang, và bắt đầu nghe ngay từ trang bạn đang mở (hoặc đoạn văn bạn bôi chọn).
-            - **Đa Giọng Đọc AI Tiếng Việt & Chỉnh Âm Sắc**: Kết hợp **Google Cloud AI Tiếng Việt** (tải đệm sẵn 2 câu kế tiếp 0ms độ trễ, tự chuyển sang giọng Offline khi mất mạng) và bộ chọn các **Giọng Neural Nam/Nữ tiếng Việt** trên máy, kèm chỉnh tốc độ `0.8x – 2.0x` và âm sắc `Trầm ấm / Tự nhiên / Thanh sáng`.
-            - **Phát Nền Khi Tắt Màn Hình & Điều Khiển Màn Hình Khóa (`MediaSession`)**: Tắt màn hình 12.7 inch để tiết kiệm pin hoặc bấm nút trên tai nghe Bluetooth vẫn nghe sách liên tục.
-            - **Không Gian Âm Thanh Nền Thư Giãn (`Procedural Soundscapes`)**: Hòa trộn tiếng **🌧 Mưa rơi hiên nhà**, **🔥 Lò sưởi củi đêm đông**, **🌊 Sóng biển đêm**, hoặc **☕ Brown Noise tĩnh tâm** phía dưới giọng đọc (hoặc bật riêng khi tự đọc sách bằng mắt).
-            - **Hẹn Giờ Ngủ Thông Minh (`Smart Sleep Timer`)**: Hẹn `15p / 30p / 45p / 60p` hoặc **Đọc hết chương hiện tại rồi tự dừng**, tự động giảm dần âm lượng êm ái trong 15 giây cuối để không làm giật mình.
+            #### Tính năng mới trong v3.5:
+            - **Kho Tiểu Thuyết Online GitHub (>2.150 bộ EPUB trọn bộ tiếng Việt)**: Tích hợp sẵn danh mục hàng trăm bộ **Xuyên Không, Trọng Sinh, Hệ Thống, Tiên Hiệp, Huyền Huyễn, Đô Thị, Ngôn Tình, Kiếm Hiệp** lưu trữ trực tiếp trên cụm kho GitHub công khai (`alokillgtv07/base_epub_1..5` & `basetxt`).
+            - **Tìm kiếm không dấu tức thì (`< 2ms`) & Tải 1 chạm**: Bấm vào bất kỳ bộ truyện nào để tải `.epub` có thanh phần trăm trực tiếp, tự trích xuất ảnh bìa + mục lục chương và mở đọc ngay trên màn 12.7" 2 trang đôi (hoặc bấm Nghe sách AI v3.0).
+            - **Trình quét Repo GitHub đa năng (`🔗 + Nạp Repo GitHub khác`)**: Nhập bất kỳ tên repo công khai nào dạng `owner/repo` (VD: `anhvu6803/utebook`) hoặc dán link file `.epub/.txt/.pdf`, ứng dụng tự quét cây thư mục GitHub và nạp toàn bộ sách vào kho cho bạn.
           files: XiaoxinPaperReader-12.7Pro.apk
           draft: false
           prerelease: false

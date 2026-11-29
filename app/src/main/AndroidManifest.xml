@@ -59,6 +59,12 @@
             android:launchMode="singleTop"
             android:resizeableActivity="true" />
 
+        <activity
+            android:name=".ui.OnlineStoreActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
+            android:exported="false"
+            android:resizeableActivity="true" />
+
         <service
             android:name=".audio.AudiobookPlaybackService"
             android:exported="false"

@@ -122,7 +122,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnReadingStats.setOnClickListener { showReadingStatsDialog() }
-        binding.btnClassicVault.setOnClickListener { showClassicVaultDialog() }
+        binding.btnClassicVault.setOnClickListener {
+            startActivity(Intent(this, OnlineStoreActivity::class.java))
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+        }
 
         binding.btnQuickTheme.setOnClickListener {
             val settings = repository.getSettings()
@@ -178,7 +182,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.rootContainer.setBackgroundColor(theme.paperColor)
-        binding.tvAppHeaderTitle.text = "GIẤY MỰC 12.7  •  AUDIOBOOK AI v3.0"
+        binding.tvAppHeaderTitle.text = "GIẤY MỰC 12.7  •  KHO XUYÊN KHÔNG v3.5"
         binding.tvAppHeaderTitle.setTextColor(theme.inkColor)
         binding.tvAppHeaderSubtitle.setTextColor(theme.mutedColor)
         binding.dividerTop.setBackgroundColor(theme.inkColor)
@@ -186,7 +190,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnReadingStats.text =
             "🔥 ${stats.streakDays} ngày • ${stats.todayMinutes}/${stats.dailyGoalMinutes}p"
         styleOutlineButton(binding.btnReadingStats, theme)
-        styleOutlineButton(binding.btnClassicVault, theme)
+        styleSolidButton(binding.btnClassicVault, theme)
 
         binding.btnQuickTheme.text = "Giấy: ${theme.displayName}"
         styleOutlineButton(binding.btnQuickTheme, theme)

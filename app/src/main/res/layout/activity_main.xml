@@ -70,13 +70,14 @@
                 android:layout_width="wrap_content"
                 android:layout_height="38dp"
                 android:layout_marginEnd="8dp"
-                android:background="@drawable/bg_eink_outline_button"
+                android:background="@drawable/bg_eink_solid_button"
                 android:gravity="center"
-                android:paddingStart="13dp"
-                android:paddingEnd="13dp"
-                android:text="📚 Kho sách mẫu"
-                android:textColor="#1A1A18"
-                android:textSize="12.5sp" />
+                android:paddingStart="14dp"
+                android:paddingEnd="14dp"
+                android:text="🌐 Kho Truyện Xuyên Không (GitHub)"
+                android:textColor="#F3F2EC"
+                android:textSize="12.5sp"
+                android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/btnQuickTheme"
