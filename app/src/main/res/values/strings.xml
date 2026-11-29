@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Giấy Mực 12.7</string>
+    <string name="subtitle_eink">Máy đọc sách E-Ink mô phỏng • Xiaoxin Pad Pro 12.7</string>
+    <string name="import_book">+ Thêm sách</string>
+    <string name="search_hint">Tìm tên sách hoặc tác giả...</string>
+</resources>

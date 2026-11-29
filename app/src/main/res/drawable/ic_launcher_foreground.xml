@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Open Book Left Page -->
+    <path
+        android:fillColor="#FAF6EE"
+        android:strokeColor="#22201D"
+        android:strokeWidth="2.6"
+        android:pathData="M26,32 C35,29 45,30 54,35 L54,76 C45,71 35,70 26,73 Z" />
+    <!-- Open Book Right Page -->
+    <path
+        android:fillColor="#F3EDE0"
+        android:strokeColor="#22201D"
+        android:strokeWidth="2.6"
+        android:pathData="M82,32 C73,29 63,30 54,35 L54,76 C63,71 73,70 82,73 Z" />
+    <!-- Ink Lines Left -->
+    <path
+        android:strokeColor="#3A3630"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:pathData="M32,42 L48,44 M32,49 L48,51 M32,56 L48,58 M32,63 L44,64" />
+    <!-- Ink Lines Right -->
+    <path
+        android:strokeColor="#3A3630"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:pathData="M60,44 L76,42 M60,51 L76,49 M60,58 L76,56 M60,64 L72,63" />
+</vector>

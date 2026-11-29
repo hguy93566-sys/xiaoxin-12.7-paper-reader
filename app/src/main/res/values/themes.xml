@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.PaperReader" parent="Theme.MaterialComponents.Light.NoActionBar">
+        <item name="colorPrimary">@color/paper_carta_ink</item>
+        <item name="colorPrimaryVariant">@color/paper_carta_ink</item>
+        <item name="colorOnPrimary">@color/paper_carta_bg</item>
+        <item name="colorSecondary">@color/paper_accent</item>
+        <item name="android:windowBackground">@color/paper_carta_bg</item>
+        <item name="android:statusBarColor">@color/paper_carta_bg</item>
+        <item name="android:navigationBarColor">@color/paper_carta_bg</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>

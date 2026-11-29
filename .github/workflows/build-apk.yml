@@ -1,0 +1,89 @@
+name: Build Xiaoxin 12.7 Pro E-Ink Reader APK
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    name: Build & Sign Release APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Source
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK Licenses
+        run: yes | sdkmanager --licenses > /dev/null || true
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Generate Signing Keystore
+        run: |
+          if [ ! -f app/release-key.jks ]; then
+            keytool -genkeypair -v \
+              -keystore app/release-key.jks \
+              -storetype PKCS12 \
+              -alias paperreader \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass paper127pro \
+              -keypass paper127pro \
+              -dname "CN=XiaoxinPaperReader, OU=Tablet127Pro, O=PaperInk, L=VN, S=VN, C=VN"
+          fi
+
+      - name: Assemble Signed Release APK
+        env:
+          KEYSTORE_PASSWORD: paper127pro
+          KEY_ALIAS: paperreader
+          KEY_PASSWORD: paper127pro
+        run: gradle :app:assembleRelease --no-daemon --stacktrace
+
+      - name: Prepare Output APK
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk XiaoxinPaperReader-12.7Pro.apk
+          ls -lh XiaoxinPaperReader-12.7Pro.apk
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: XiaoxinPaperReader-12.7Pro-APK
+          path: XiaoxinPaperReader-12.7Pro.apk
+          if-no-files-found: error
+
+      - name: Publish GitHub Release with Direct APK Download
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: "Giấy Mực 12.7 Pro - Bản cài đặt APK (#${{ github.run_number }})"
+          body: |
+            ### 📖 Giấy Mực 12.7 — App Đọc Sách Giao Diện E-Ink cho Lenovo Xiaoxin Pad Pro 12.7
+            
+            **Tải trực tiếp file `XiaoxinPaperReader-12.7Pro.apk` ở mục Assets bên dưới và bấm cài đặt ngay trên máy tính bảng.**
+            
+            #### Tính năng nổi bật:
+            - **Mô phỏng màn hình giấy E-Ink**: Lớp vân hạt giấy nhám (Paper Grain) điều chỉnh độ đậm nhạt, kèm 6 chế độ giấy mực (Kindle Carta 1200, Kobo Sepia, Boox Giấy Báo Xám, Giấy Dó Cổ Điển, Giấy Xanh Dịu Mắt, E-Ink Đêm).
+            - **Tối ưu màn lớn 12.7 inch (16:10)**: Tự động dàn **2 trang sách mở đôi** kèm gáy sách đổ bóng khi xoay ngang, hoặc **1 trang lớn** khi xoay dọc.
+            - **Hiệu ứng nháy mực E-Ink (Waveform Refresh)**: Tùy chọn nháy làm tươi hạt mực mỗi 1 / 5 / 10 trang hoặc tắt hẳn.
+            - **Đèn nền vàng ấm (ComfortLight)**: Thanh lọc ánh sáng xanh sang tông hổ phách dịu mắt ban đêm.
+            - **Đọc đa định dạng**: Hỗ trợ đầy đủ **EPUB**, **PDF** (áp bộ lọc giấy mực trực tiếp lên trang PDF, hỗ trợ 2 trang đôi & zoom), và **TXT** (tự động tách chương & tạo mục lục).
+          files: XiaoxinPaperReader-12.7Pro.apk
+          draft: false
+          prerelease: false

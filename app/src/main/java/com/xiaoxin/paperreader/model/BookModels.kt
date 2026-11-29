@@ -1,0 +1,170 @@
+package com.xiaoxin.paperreader.model
+
+import android.graphics.Color
+
+enum class BookFormat {
+    EPUB, PDF, TXT
+}
+
+data class BookItem(
+    val id: String,
+    val title: String,
+    val author: String,
+    val format: BookFormat,
+    val localFilePath: String,
+    val coverColorHex: String = "#D8D0C0",
+    val coverImagePath: String? = null,
+    val currentChapter: Int = 0,
+    val currentPage: Int = 0,
+    val totalPages: Int = 1,
+    val progressPercent: Int = 0,
+    val addedAt: Long = System.currentTimeMillis(),
+    val lastReadAt: Long = 0L
+)
+
+data class TocEntry(
+    val title: String,
+    val chapterIndex: Int,
+    val anchor: String = ""
+)
+
+data class BookmarkItem(
+    val id: String,
+    val bookId: String,
+    val label: String,
+    val chapterIndex: Int,
+    val pageIndex: Int,
+    val snippet: String,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+enum class PaperTheme(
+    val displayName: String,
+    val paperHex: String,
+    val surfaceHex: String,
+    val inkHex: String,
+    val mutedHex: String,
+    val borderHex: String,
+    val isDark: Boolean
+) {
+    CARTA_1200(
+        displayName = "Kindle Carta 1200",
+        paperHex = "#F3F2EC",
+        surfaceHex = "#E8E6DD",
+        inkHex = "#1A1A18",
+        mutedHex = "#636159",
+        borderHex = "#CECBC0",
+        isDark = false
+    ),
+    SEPIA_COMFORT(
+        displayName = "Kobo Sepia Giấy Cũ",
+        paperHex = "#EFE4CE",
+        surfaceHex = "#E4D6BA",
+        inkHex = "#2A2119",
+        mutedHex = "#6E5E4D",
+        borderHex = "#D4C2A4",
+        isDark = false
+    ),
+    BOOX_NEWSPRINT(
+        displayName = "Boox Giấy Báo Xám",
+        paperHex = "#E2E3DE",
+        surfaceHex = "#D6D8D1",
+        inkHex = "#141513",
+        mutedHex = "#575953",
+        borderHex = "#BFC2B9",
+        isDark = false
+    ),
+    GIAY_DO(
+        displayName = "Giấy Dó Cổ Điển",
+        paperHex = "#F7EFE1",
+        surfaceHex = "#ECE1CE",
+        inkHex = "#241D17",
+        mutedHex = "#736455",
+        borderHex = "#DDD0B8",
+        isDark = false
+    ),
+    SAGE_GREEN(
+        displayName = "Giấy Xanh Dịu Mắt",
+        paperHex = "#E3ECE4",
+        surfaceHex = "#D5E2D7",
+        inkHex = "#19241B",
+        mutedHex = "#546958",
+        borderHex = "#BFD1C2",
+        isDark = false
+    ),
+    EINK_DARK(
+        displayName = "E-Ink Đêm Mực Trắng",
+        paperHex = "#1B1B19",
+        surfaceHex = "#252522",
+        inkHex = "#D6D3C9",
+        mutedHex = "#8C897F",
+        borderHex = "#383833",
+        isDark = true
+    );
+
+    val paperColor: Int get() = Color.parseColor(paperHex)
+    val surfaceColor: Int get() = Color.parseColor(surfaceHex)
+    val inkColor: Int get() = Color.parseColor(inkHex)
+    val mutedColor: Int get() = Color.parseColor(mutedHex)
+    val borderColor: Int get() = Color.parseColor(borderHex)
+
+    companion object {
+        fun fromName(name: String?): PaperTheme =
+            entries.firstOrNull { it.name == name } ?: CARTA_1200
+    }
+}
+
+enum class SpreadMode(val displayName: String) {
+    AUTO_12_7("Tự động 12.7\" (Ngang 2 trang)"),
+    TWO_PAGE("Luôn mở 2 trang sách"),
+    ONE_PAGE("Luôn đọc 1 trang");
+
+    companion object {
+        fun fromName(name: String?): SpreadMode =
+            entries.firstOrNull { it.name == name } ?: AUTO_12_7
+    }
+}
+
+enum class EinkRefreshMode(val pagesPerFlash: Int, val displayName: String) {
+    EVERY_PAGE(1, "Nháy mỗi trang (Chuẩn E-Ink)"),
+    EVERY_5_PAGES(5, "Nháy mỗi 5 trang (Dịu mắt)"),
+    EVERY_10_PAGES(10, "Nháy mỗi 10 trang"),
+    OFF(0, "Tắt nháy mực");
+
+    companion object {
+        fun fromName(name: String?): EinkRefreshMode =
+            entries.firstOrNull { it.name == name } ?: EVERY_5_PAGES
+    }
+}
+
+enum class ReaderFont(val displayName: String, val cssFamily: String) {
+    SERIF_BOOK("Chữ Sách In (Serif)", "Georgia, 'Noto Serif', 'Droid Serif', serif"),
+    CLASSIC_LITERARY("Cổ Điển (Palatino)", "'Palatino Linotype', 'Book Antiqua', 'Noto Serif', serif"),
+    SANS_MODERN("Không Chân (Hiện Đại)", "'Roboto', 'Noto Sans', sans-serif"),
+    TYPEWRITER("Máy Đánh Chữ (Mono)", "'Courier New', 'Droid Sans Mono', monospace");
+
+    companion object {
+        fun fromName(name: String?): ReaderFont =
+            entries.firstOrNull { it.name == name } ?: SERIF_BOOK
+    }
+}
+
+data class ReaderSettings(
+    val themeName: String = PaperTheme.CARTA_1200.name,
+    val fontName: String = ReaderFont.SERIF_BOOK.name,
+    val fontSizeSp: Int = 20,
+    val lineHeight: Float = 1.72f,
+    val marginLevel: Int = 2, // 1=Hẹp, 2=Vừa, 3=Rộng
+    val grainIntensity: Int = 45, // 0..100
+    val warmLightIntensity: Int = 14, // 0..80
+    val screenBrightness: Int = -1, // -1=System, else 5..100
+    val spreadModeName: String = SpreadMode.AUTO_12_7.name,
+    val einkRefreshName: String = EinkRefreshMode.EVERY_5_PAGES.name,
+    val volumeKeyTurn: Boolean = true,
+    val justifyText: Boolean = true
+) {
+    val theme: PaperTheme get() = PaperTheme.fromName(themeName)
+    val font: ReaderFont get() = ReaderFont.fromName(fontName)
+    val spreadMode: SpreadMode get() = SpreadMode.fromName(spreadModeName)
+    val einkRefresh: EinkRefreshMode get() = EinkRefreshMode.fromName(einkRefreshName)
+}
