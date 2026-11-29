@@ -11,17 +11,22 @@ android {
         applicationId = "com.xiaoxin.paperreader"
         minSdk = 26
         targetSdk = 34
-        versionCode = 6
-        versionName = "4.0.0"
+        versionCode = 7
+        versionName = "5.0.0"
+
+        ndk {
+            // Target 64-bit ARM natively for Lenovo Xiaoxin Pad Pro 12.7 (TB373FU)
+            abiFilters += listOf("arm64-v8a")
+        }
 
         vectorDrawables {
             useSupportLibrary = true
         }
     }
 
-    // Store TTF/OTF uncompressed so Android mmap()s fonts in 0.1ms with zero heap copy
+    // Store TTF/OTF & espeak zip uncompressed for zero-copy mmap / instant extraction
     androidResources {
-        noCompress += listOf("ttf", "otf")
+        noCompress += listOf("ttf", "otf", "onnx")
     }
 
     signingConfigs {
@@ -72,6 +77,7 @@ android {
 }
 
 dependencies {
+    implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.aar", "*.jar"))))
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")

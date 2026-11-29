@@ -51,6 +51,8 @@ import com.xiaoxin.paperreader.audio.AmbientSoundEngine
 import com.xiaoxin.paperreader.audio.AmbientSoundType
 import com.xiaoxin.paperreader.audio.AudiobookPlaybackService
 import com.xiaoxin.paperreader.audio.ModernNarratorEngine
+import com.xiaoxin.paperreader.audio.SherpaNeuralVoiceManager
+import com.xiaoxin.paperreader.audio.VoiceOption
 import com.xiaoxin.paperreader.databinding.ActivityReaderBinding
 import com.xiaoxin.paperreader.model.BookFormat
 import com.xiaoxin.paperreader.model.BookItem
@@ -62,6 +64,7 @@ import com.xiaoxin.paperreader.model.ReaderFont
 import com.xiaoxin.paperreader.model.ReaderSettings
 import com.xiaoxin.paperreader.model.SpreadMode
 import com.xiaoxin.paperreader.model.TocEntry
+import com.xiaoxin.paperreader.model.VoiceTonePreset
 import com.xiaoxin.paperreader.parser.EpubParser
 import com.xiaoxin.paperreader.parser.ParsedEpub
 import com.xiaoxin.paperreader.parser.ParsedTxt
@@ -273,6 +276,7 @@ class ReaderActivity : AppCompatActivity() {
         )
 
         enterImmersiveReaderMode()
+        BookMemoryCache.enablePowerSavingReaderRefreshRate(this)
         applyFontButtonTypefaces()
         setupWebView()
         setupPdfView()
@@ -442,6 +446,7 @@ class ReaderActivity : AppCompatActivity() {
             }
         ).apply {
             voiceMode = settings.ttsVoiceMode
+            voiceTone = settings.voiceTone
             speed = settings.ttsSpeed
             pitch = settings.ttsPitch
         }
@@ -827,8 +832,18 @@ class ReaderActivity : AppCompatActivity() {
             val nextPitch = pitches[(idx + 1) % pitches.size]
             settings = settings.copy(ttsPitch = nextPitch)
             repository.saveSettings(settings)
-            narrator.applyLiveSpeedAndPitch(settings.ttsSpeed, nextPitch)
+            narrator.applyLiveSpeedPitchAndTone(settings.ttsSpeed, nextPitch, settings.voiceTone)
             applySettingsToChrome()
+        }
+
+        binding.btnTtsTone.setOnClickListener {
+            val tones = VoiceTonePreset.entries
+            val nextTone = tones[(tones.indexOf(settings.voiceTone) + 1) % tones.size]
+            settings = settings.copy(ttsVoiceToneName = nextTone.name)
+            repository.saveSettings(settings)
+            narrator.applyLiveSpeedPitchAndTone(settings.ttsSpeed, settings.ttsPitch, nextTone)
+            applySettingsToChrome()
+            binding.paperOverlay.showTransientHudPill(nextTone.displayName)
         }
 
         binding.btnTtsSleep.setOnClickListener { showSleepTimerDialog() }
@@ -988,8 +1003,13 @@ class ReaderActivity : AppCompatActivity() {
         }
     }
 
+    private var lastKaraokeKey: String = ""
+
     private fun highlightKaraokeOnPage(sentenceIdx: Int, wordStart: Int, wordEnd: Int) {
         if (isPagedGraphicFormat()) return
+        val kKey = "$sentenceIdx:$wordStart:$wordEnd"
+        if (kKey == lastKaraokeKey) return
+        lastKaraokeKey = kKey
         val js = """
             (function() {
                 var prev = window.__prActiveSpan;
@@ -1051,23 +1071,123 @@ class ReaderActivity : AppCompatActivity() {
         val voices = narrator.getAvailableVoices()
         val labels = voices.map { v ->
             val mark = if (v.id == settings.ttsVoiceMode) "● " else "○ "
-            "$mark${v.label}"
+            "$mark${v.label}\n    ↳ ${v.subtitle}"
         }.toTypedArray()
 
         AlertDialog.Builder(this)
-            .setTitle("🎙 Chọn Giọng Đọc Sách AI")
+            .setTitle("🎙 Phòng Thu Giọng Đọc AI v5.0 (14 Giọng Neural & Google WaveNet)")
             .setItems(labels) { _, which ->
                 val chosen = voices[which]
-                settings = settings.copy(ttsVoiceMode = chosen.id)
+                handleVoiceSelection(chosen)
+            }
+            .setNeutralButton("🔊 Nghe thử giọng đang chọn") { _, _ ->
+                narrator.speakSamplePreview(
+                    "Xin chào! Đây là chất giọng đọc sách truyền cảm trên máy Xiaoxin mười hai chấm bảy Pro của bạn."
+                )
+            }
+            .setPositiveButton("🎛 Đổi chất âm (${settings.voiceTone.shortLabel})") { _, _ ->
+                val tones = VoiceTonePreset.entries
+                val nextTone = tones[(tones.indexOf(settings.voiceTone) + 1) % tones.size]
+                settings = settings.copy(ttsVoiceToneName = nextTone.name)
                 repository.saveSettings(settings)
-                narrator.voiceMode = chosen.id
+                narrator.applyLiveSpeedPitchAndTone(settings.ttsSpeed, settings.ttsPitch, nextTone)
                 applySettingsToChrome()
-                if (narrator.isPlaying) {
-                    narrator.seekToSentence(narrator.currentIndex)
-                }
+                Toast.makeText(this, "Đã chuyển sang: ${nextTone.displayName}", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("Đóng", null)
             .show()
+    }
+
+    private fun handleVoiceSelection(chosen: VoiceOption) {
+        if (chosen.isNeuralPack && !chosen.isInstalled) {
+            val spec = SherpaNeuralVoiceManager.findSpec(chosen.id) ?: return
+            AlertDialog.Builder(this)
+                .setTitle("⬇ Tải Giọng AI Phòng Thu Offline")
+                .setMessage(
+                    "${spec.title}\n\n" +
+                        "• ${spec.subtitle}\n" +
+                        "• Dung lượng tải 1 lần duy nhất: ~${spec.approxMb} MB\n" +
+                        "• Sau khi tải xong sẽ chạy 100% Offline trên chip Xiaoxin 12.7 Pro, không tốn mạng, không giới hạn số trang!"
+                )
+                .setPositiveButton("⬇ Tải ngay & Kích hoạt") { _, _ ->
+                    downloadAndActivateNeuralVoice(spec)
+                }
+                .setNegativeButton("Để sau", null)
+                .show()
+            return
+        }
+
+        activateChosenVoice(chosen.id, chosen.label)
+    }
+
+    private fun downloadAndActivateNeuralVoice(spec: com.xiaoxin.paperreader.audio.NeuralVoiceSpec) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(56, 36, 56, 28)
+        }
+        val statusTv = TextView(this).apply {
+            text = "Đang kết nối máy chủ HuggingFace AI... 0%"
+            textSize = 14f
+        }
+        val bar = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+            setPadding(0, 24, 0, 8)
+        }
+        box.addView(statusTv)
+        box.addView(bar)
+
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("⬇ Đang tải ${spec.shortBadge} (~${spec.approxMb} MB)")
+            .setView(box)
+            .setCancelable(false)
+            .create()
+        dlg.show()
+
+        lifecycleScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                SherpaNeuralVoiceManager.downloadVoicePack(this@ReaderActivity, spec) { pct ->
+                    runOnUiThread {
+                        bar.progress = pct
+                        statusTv.text = if (pct < 99) {
+                            "Đang tải mô hình giọng Neural VITS 22kHz: $pct%"
+                        } else {
+                            "Đang giải nén bộ âm vị Tiếng Việt Offline..."
+                        }
+                    }
+                }
+            }
+            if (!isFinishing && dlg.isShowing) dlg.dismiss()
+            if (ok) {
+                Toast.makeText(
+                    this@ReaderActivity,
+                    "✓ Đã cài xong ${spec.shortBadge} — sẵn sàng nghe Offline trọn đời!",
+                    Toast.LENGTH_LONG
+                ).show()
+                activateChosenVoice(spec.id, spec.title)
+            } else {
+                Toast.makeText(
+                    this@ReaderActivity,
+                    "Tải mô hình giọng bị gián đoạn mạng, bạn hãy kiểm tra Wi-Fi và bấm thử lại nhé!",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    private fun activateChosenVoice(voiceId: String, displayLabel: String) {
+        settings = settings.copy(ttsVoiceMode = voiceId)
+        repository.saveSettings(settings)
+        narrator.voiceMode = voiceId
+        applySettingsToChrome()
+        if (narrator.isPlaying) {
+            narrator.seekToSentence(narrator.currentIndex)
+        } else {
+            narrator.speakSamplePreview(
+                "Xin chào! Mình đã sẵn sàng đọc sách cùng bạn với giọng mới."
+            )
+        }
+        binding.paperOverlay.showTransientHudPill("Đã chọn: ${narrator.getShortVoiceLabel()}")
     }
 
     private fun showSleepTimerDialog() {
@@ -2187,6 +2307,7 @@ class ReaderActivity : AppCompatActivity() {
             settings.ttsPitch > 1.05f -> "🎼 Thanh sáng"
             else -> "🎼 Tự nhiên"
         }
+        binding.btnTtsTone.text = settings.voiceTone.shortLabel
 
         listOf(
             binding.btnSelHighlight,
@@ -2199,7 +2320,8 @@ class ReaderActivity : AppCompatActivity() {
             binding.btnTtsNextSent,
             binding.btnTtsVoice,
             binding.btnTtsSpeed,
-            binding.btnTtsPitch
+            binding.btnTtsPitch,
+            binding.btnTtsTone
         ).forEach { styleOutline(it, theme) }
 
         if (ambientType != AmbientSoundType.OFF) {

@@ -51,14 +51,20 @@ class PaperOverlayView @JvmOverloads constructor(
 
     var grainIntensity: Int = 45
         set(value) {
-            field = value.coerceIn(0, 100)
-            invalidate()
+            val clamped = value.coerceIn(0, 100)
+            if (field != clamped) {
+                field = clamped
+                invalidate()
+            }
         }
 
     var warmLightIntensity: Int = 14
         set(value) {
-            field = value.coerceIn(0, 80)
-            invalidate()
+            val clamped = value.coerceIn(0, 80)
+            if (field != clamped) {
+                field = clamped
+                invalidate()
+            }
         }
 
     var showTwoPageSpine: Boolean = false
@@ -87,20 +93,29 @@ class PaperOverlayView @JvmOverloads constructor(
 
     var rulerYRatio: Float = 0.42f
         set(value) {
-            field = value.coerceIn(0.12f, 0.88f)
-            if (showReadingRuler) invalidate()
+            val clamped = value.coerceIn(0.12f, 0.88f)
+            if (kotlin.math.abs(field - clamped) > 0.0015f) {
+                field = clamped
+                if (showReadingRuler) invalidate()
+            }
         }
 
     var bookProgressRatio: Float = 0f
         set(value) {
-            field = value.coerceIn(0f, 1f)
-            invalidate()
+            val clamped = value.coerceIn(0f, 1f)
+            if (kotlin.math.abs(field - clamped) > 0.002f) {
+                field = clamped
+                invalidate()
+            }
         }
 
     var autoTurnProgressRatio: Float = 0f
         set(value) {
-            field = value.coerceIn(0f, 1f)
-            invalidate()
+            val clamped = value.coerceIn(0f, 1f)
+            if (kotlin.math.abs(field - clamped) > 0.002f) {
+                field = clamped
+                invalidate()
+            }
         }
 
     private var transientHudMessage: String? = null

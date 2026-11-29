@@ -235,6 +235,17 @@ enum class FooterInfoMode(val displayName: String) {
     }
 }
 
+enum class VoiceTonePreset(val displayName: String, val shortLabel: String) {
+    NATURAL("🎙 Tự nhiên gốc (Chuẩn phòng thu)", "🎛 Tự nhiên"),
+    WARM_RADIO("📻 Radio Đêm Khuya (Ấm trầm, êm tai)", "📻 Radio Ấm"),
+    CLEAR_STUDIO("✨ Rõ Nét Lời Thoại (Tăng chi tiết giọng)", "✨ Rõ nét");
+
+    companion object {
+        fun fromName(name: String?): VoiceTonePreset =
+            entries.firstOrNull { it.name == name } ?: NATURAL
+    }
+}
+
 data class ReaderSettings(
     val themeName: String = PaperTheme.CARTA_1200.name,
     val fontName: String = ReaderFont.LITERATA.name,
@@ -261,7 +272,8 @@ data class ReaderSettings(
     val footerModeName: String = FooterInfoMode.PAGE_AND_CHAPTER.name,
     val ttsSpeed: Float = 1.0f,
     val ttsPitch: Float = 1.0f,
-    val ttsVoiceMode: String = "CLOUD_VI", // "CLOUD_VI" or specific Android Voice.name
+    val ttsVoiceMode: String = "CLOUD_VI", // "CLOUD_VI", "SHERPA_*", or Android Voice.name
+    val ttsVoiceToneName: String = VoiceTonePreset.NATURAL.name,
     val ambientSoundName: String = "OFF",
     val ambientVolume: Int = 28
 ) {
@@ -271,4 +283,5 @@ data class ReaderSettings(
     val einkRefresh: EinkRefreshMode get() = EinkRefreshMode.fromName(einkRefreshName)
     val pdfCropMode: PdfCropMode get() = PdfCropMode.fromName(pdfCropModeName)
     val footerMode: FooterInfoMode get() = FooterInfoMode.fromName(footerModeName)
+    val voiceTone: VoiceTonePreset get() = VoiceTonePreset.fromName(ttsVoiceToneName)
 }

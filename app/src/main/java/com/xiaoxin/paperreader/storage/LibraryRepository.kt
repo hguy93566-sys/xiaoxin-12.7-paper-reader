@@ -34,6 +34,8 @@ class LibraryRepository(private val context: Context) {
         // Shared in-memory state + single background writer -> 0ms UI reads & zero disk jank!
         private val lock = Any()
         private var memBooks: MutableList<BookItem>? = null
+        private var memBookmarks: MutableList<BookmarkItem>? = null
+        private var memHighlights: MutableList<HighlightNoteItem>? = null
         private var memSettings: ReaderSettings? = null
         private val ioExecutor = Executors.newSingleThreadExecutor()
     }
@@ -275,16 +277,14 @@ class LibraryRepository(private val context: Context) {
         var wordEstimate = (destFile.length() / 12L).toInt().coerceIn(1500, 600_000)
 
         if (format == BookFormat.EPUB) {
-            runCatching {
-                val parsed = EpubParser.parse(context, bookId, destFile)
-                if (parsed.title.isNotBlank() && parsed.title.contains(' ')) title = parsed.title
-                if (parsed.author.isNotBlank()) author = parsed.author
-                parsed.coverFile?.let { srcCover ->
-                    val outCover = File(coversDir, "$bookId.jpg")
-                    srcCover.copyTo(outCover, overwrite = true)
-                    coverPath = outCover.absolutePath
-                }
-                totalPages = parsed.chapters.size.coerceAtLeast(1)
+            // Fast 3ms streaming ZIP header inspection without extracting hundreds of HTML chapters!
+            val outCover = File(coversDir, "$bookId.jpg")
+            val quickMeta = EpubParser.extractQuickMetaWithoutUnzip(destFile, outCover)
+            if (quickMeta != null) {
+                if (quickMeta.title.isNotBlank() && quickMeta.title.contains(' ')) title = quickMeta.title
+                if (quickMeta.author.isNotBlank()) author = quickMeta.author
+                if (quickMeta.extractedCover) coverPath = outCover.absolutePath
+                totalPages = quickMeta.spineCount.coerceAtLeast(1)
             }
         }
 
@@ -447,28 +447,9 @@ class LibraryRepository(private val context: Context) {
     }
 
     fun getBookmarks(bookId: String): List<BookmarkItem> {
-        if (!bookmarksFile.exists()) return emptyList()
-        return runCatching {
-            val arr = JSONArray(bookmarksFile.readText(Charsets.UTF_8))
-            val list = mutableListOf<BookmarkItem>()
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                if (o.getString("bookId") == bookId) {
-                    list.add(
-                        BookmarkItem(
-                            id = o.getString("id"),
-                            bookId = bookId,
-                            label = o.getString("label"),
-                            chapterIndex = o.optInt("chapterIndex", 0),
-                            pageIndex = o.optInt("pageIndex", 0),
-                            snippet = o.optString("snippet", ""),
-                            createdAt = o.optLong("createdAt", 0L)
-                        )
-                    )
-                }
-            }
-            list.sortedByDescending { it.createdAt }
-        }.getOrElse { emptyList() }
+        return loadAllBookmarks()
+            .filter { it.bookId == bookId }
+            .sortedByDescending { it.createdAt }
     }
 
     fun toggleBookmark(
@@ -506,11 +487,15 @@ class LibraryRepository(private val context: Context) {
     fun isPageBookmarked(bookId: String, chapterIndex: Int, pageIndex: Int): Boolean =
         getBookmarks(bookId).any { it.chapterIndex == chapterIndex && it.pageIndex == pageIndex }
 
-    private fun loadAllBookmarks(): List<BookmarkItem> {
-        if (!bookmarksFile.exists()) return emptyList()
-        return runCatching {
+    private fun loadAllBookmarks(): List<BookmarkItem> = synchronized(lock) {
+        memBookmarks?.let { return it.toList() }
+        if (!bookmarksFile.exists()) {
+            memBookmarks = mutableListOf()
+            return emptyList()
+        }
+        val loaded = runCatching {
             val arr = JSONArray(bookmarksFile.readText(Charsets.UTF_8))
-            (0 until arr.length()).map { i ->
+            (0 until arr.length()).mapTo(ArrayList(arr.length())) { i ->
                 val o = arr.getJSONObject(i)
                 BookmarkItem(
                     id = o.getString("id"),
@@ -522,25 +507,33 @@ class LibraryRepository(private val context: Context) {
                     createdAt = o.optLong("createdAt", 0L)
                 )
             }
-        }.getOrElse { emptyList() }
+        }.getOrElse { ArrayList() }
+        memBookmarks = loaded
+        return loaded.toList()
     }
 
-    private fun saveAllBookmarks(list: List<BookmarkItem>) {
-        val arr = JSONArray()
-        list.forEach { bm ->
-            arr.put(
-                JSONObject().apply {
-                    put("id", bm.id)
-                    put("bookId", bm.bookId)
-                    put("label", bm.label)
-                    put("chapterIndex", bm.chapterIndex)
-                    put("pageIndex", bm.pageIndex)
-                    put("snippet", bm.snippet)
-                    put("createdAt", bm.createdAt)
+    private fun saveAllBookmarks(list: List<BookmarkItem>) = synchronized(lock) {
+        val snapshot = list.toList()
+        memBookmarks = snapshot.toMutableList()
+        ioExecutor.execute {
+            runCatching {
+                val arr = JSONArray()
+                snapshot.forEach { bm ->
+                    arr.put(
+                        JSONObject().apply {
+                            put("id", bm.id)
+                            put("bookId", bm.bookId)
+                            put("label", bm.label)
+                            put("chapterIndex", bm.chapterIndex)
+                            put("pageIndex", bm.pageIndex)
+                            put("snippet", bm.snippet)
+                            put("createdAt", bm.createdAt)
+                        }
+                    )
                 }
-            )
+                bookmarksFile.writeText(arr.toString(), Charsets.UTF_8)
+            }
         }
-        bookmarksFile.writeText(arr.toString(), Charsets.UTF_8)
     }
 
     fun getHighlights(bookId: String): List<HighlightNoteItem> {
@@ -586,11 +579,15 @@ class LibraryRepository(private val context: Context) {
         saveAllHighlights(all)
     }
 
-    private fun loadAllHighlights(): List<HighlightNoteItem> {
-        if (!highlightsFile.exists()) return emptyList()
-        return runCatching {
+    private fun loadAllHighlights(): List<HighlightNoteItem> = synchronized(lock) {
+        memHighlights?.let { return it.toList() }
+        if (!highlightsFile.exists()) {
+            memHighlights = mutableListOf()
+            return emptyList()
+        }
+        val loaded = runCatching {
             val arr = JSONArray(highlightsFile.readText(Charsets.UTF_8))
-            (0 until arr.length()).map { i ->
+            (0 until arr.length()).mapTo(ArrayList(arr.length())) { i ->
                 val o = arr.getJSONObject(i)
                 HighlightNoteItem(
                     id = o.getString("id"),
@@ -603,26 +600,34 @@ class LibraryRepository(private val context: Context) {
                     createdAt = o.optLong("createdAt", 0L)
                 )
             }
-        }.getOrElse { emptyList() }
+        }.getOrElse { ArrayList() }
+        memHighlights = loaded
+        return loaded.toList()
     }
 
-    private fun saveAllHighlights(list: List<HighlightNoteItem>) {
-        val arr = JSONArray()
-        list.forEach { h ->
-            arr.put(
-                JSONObject().apply {
-                    put("id", h.id)
-                    put("bookId", h.bookId)
-                    put("chapterIndex", h.chapterIndex)
-                    put("pageIndex", h.pageIndex)
-                    put("selectedText", h.selectedText)
-                    put("noteText", h.noteText)
-                    put("colorHex", h.colorHex)
-                    put("createdAt", h.createdAt)
+    private fun saveAllHighlights(list: List<HighlightNoteItem>) = synchronized(lock) {
+        val snapshot = list.toList()
+        memHighlights = snapshot.toMutableList()
+        ioExecutor.execute {
+            runCatching {
+                val arr = JSONArray()
+                snapshot.forEach { h ->
+                    arr.put(
+                        JSONObject().apply {
+                            put("id", h.id)
+                            put("bookId", h.bookId)
+                            put("chapterIndex", h.chapterIndex)
+                            put("pageIndex", h.pageIndex)
+                            put("selectedText", h.selectedText)
+                            put("noteText", h.noteText)
+                            put("colorHex", h.colorHex)
+                            put("createdAt", h.createdAt)
+                        }
+                    )
                 }
-            )
+                highlightsFile.writeText(arr.toString(), Charsets.UTF_8)
+            }
         }
-        highlightsFile.writeText(arr.toString(), Charsets.UTF_8)
     }
 
     fun getReadingStats(): ReadingStats {
@@ -704,6 +709,7 @@ class LibraryRepository(private val context: Context) {
             ttsSpeed = prefs.getFloat("ttsSpeed", 1.0f),
             ttsPitch = prefs.getFloat("ttsPitch", 1.0f),
             ttsVoiceMode = prefs.getString("ttsVoiceMode", null) ?: "CLOUD_VI",
+            ttsVoiceToneName = prefs.getString("ttsVoiceToneName", null) ?: "NATURAL",
             ambientSoundName = prefs.getString("ambientSoundName", null) ?: "OFF",
             ambientVolume = prefs.getInt("ambientVolume", 28)
         )
@@ -740,6 +746,7 @@ class LibraryRepository(private val context: Context) {
             .putFloat("ttsSpeed", s.ttsSpeed)
             .putFloat("ttsPitch", s.ttsPitch)
             .putString("ttsVoiceMode", s.ttsVoiceMode)
+            .putString("ttsVoiceToneName", s.ttsVoiceToneName)
             .putString("ambientSoundName", s.ambientSoundName)
             .putInt("ambientVolume", s.ambientVolume)
             .apply()

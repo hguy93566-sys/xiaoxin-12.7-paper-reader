@@ -25,6 +25,8 @@ class BookAdapter(
     private val items = ArrayList<BookItem>()
     private var theme: PaperTheme = PaperTheme.CARTA_1200
     private val decodeScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val coverIoDispatcher = Dispatchers.IO.limitedParallelism(4)
 
     init {
         setHasStableIds(true)
@@ -111,7 +113,7 @@ class BookAdapter(
                     bindClothCover(item)
                     val targetId = item.id
                     decodeScope.launch {
-                        val decoded = withContext(Dispatchers.IO) {
+                        val decoded = withContext(coverIoDispatcher) {
                             BookMemoryCache.decodeAndCacheCover(coverPath)
                         }
                         if (decoded != null && boundBookId == targetId) {

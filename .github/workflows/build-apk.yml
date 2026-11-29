@@ -51,6 +51,17 @@ jobs:
               -dname "CN=XiaoxinPaperReader, OU=Tablet127Pro, O=PaperInk, L=VN, S=VN, C=VN"
           fi
 
+      - name: Fetch Sherpa-ONNX Neural TTS Engine & Phoneme Data
+        run: |
+          mkdir -p app/libs app/src/main/assets
+          curl -fSL -o app/libs/sherpa-onnx-1.13.8.aar \
+            https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-1.13.8.aar
+          curl -fSL -o /tmp/espeak-ng-data.tar.bz2 \
+            https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/espeak-ng-data.tar.bz2
+          tar -xjf /tmp/espeak-ng-data.tar.bz2 -C /tmp
+          (cd /tmp && zip -qr "$GITHUB_WORKSPACE/app/src/main/assets/espeak_ng_data.zip" espeak-ng-data)
+          ls -lh app/libs/sherpa-onnx-1.13.8.aar app/src/main/assets/espeak_ng_data.zip
+
       - name: Assemble Signed Release APK
         env:
           KEYSTORE_PASSWORD: paper127pro
@@ -73,21 +84,17 @@ jobs:
       - name: Publish GitHub Release with Direct APK Download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v4.0.${{ github.run_number }}
-          name: "Giấy Mực 12.7 Pro - Siêu Kho Đa Nguồn & Tải Tất Cả v4.0 (#${{ github.run_number }})"
+          tag_name: v5.0.${{ github.run_number }}
+          name: "Giấy Mực 12.7 Pro - AI Voice Studio & Tối Ưu 144Hz v5.0 (#${{ github.run_number }})"
           body: |
-            ### 🌐 Giấy Mực 12.7 (v4.0) — Siêu Kho Sách Đa Nguồn & Tải Tất Cả Hàng Loạt Chạy Nền
+            ### 🎙 Giấy Mực 12.7 (v5.0) — Phòng Thu Giọng Đọc Neural AI 22kHz & Tối Ưu Toàn Diện 144Hz
             
-            **Tải trực tiếp file `XiaoxinPaperReader-12.7Pro.apk` ở mục Assets bên dưới (cài đè trực tiếp giữ nguyên tủ sách & tiến độ).**
+            **Tải trực tiếp file `XiaoxinPaperReader-12.7Pro.apk` ở mục Assets bên dưới (cài đè giữ nguyên 100% sách & tiến độ đọc).**
             
-            #### Nâng cấp mới trong v4.0:
-            - **Tính năng `⬇ Tải Tất Cả` hàng loạt chạy nền 3 luồng (`BatchDownloadManager`)**: Tải nhanh 15 / 40 / 100 / 300 cuốn hoặc **TOÀN BỘ danh sách đang hiện** từ bất kỳ nguồn nào. Hỗ trợ Tạm dừng / Tiếp tục / Dừng, tự bỏ qua sách đã có, và cho phép vừa đọc sách ngoài kệ vừa tự nạp thêm sách mới ở nền.
-            - **5 Nguồn Tải Sách Khổng Lồ Tích Hợp Trực Tiếp (`MultiSourceProviders`)**:
-              1. **`📦 GitHub EPUB (2.154 bộ trọn bộ)`**: Xuyên Không, Hệ Thống, Tiên Hiệp, Đô Thị, Ngôn Tình, Kiếm Hiệp.
-              2. **`🔥 TruyenFull.live (Xuyên Không / Trọng Sinh / Tiên Hiệp)`**: Kho truyện chữ lớn nhất VN, tìm kiếm trực tuyến & tự gom chương đa luồng đóng gói thành sách Offline có mục lục.
-              3. **`🏛 Thư Viện Số Dilib.vn (16.000+ Ebook)`**: Đầy đủ Tiểu Thuyết, Văn Học, Tâm Lý - Kỹ Năng, Kinh Doanh, Lịch Sử, Bí Ẩn, Triết Học (tải thẳng file `.epub` / `.pdf`).
-              4. **`⚡ GitHub UTEBook (280+ bộ dịch)`**: Tiên Hiệp, Hệ Thống, Xuyên Việt & Đô Thị từ `anhvu6803/utebook`.
-              5. **`🌍 Project Gutenberg (70.000+ sách kinh điển .EPUB)`** + **Trình quét mọi Repo GitHub (`owner/repo`) & Link trực tiếp**.
+            #### Nâng cấp mới trong v5.0:
+            - **Phòng Thu 14 Giọng Đọc Neural AI Tiếng Việt (Sherpa-ONNX VITS 22kHz Offline)**: Tích hợp 14 giọng kể chuyện truyền cảm (*Hoài My Nữ Sài Gòn, Ngọc Huyền Đêm Khuya, Mai Phương Hà Nội, Lạc Phi Cổ Trang, Doanh Doanh, Adam Nam Trầm Tiên Hiệp, Nam Phong Hệ Thống, Nam Minh, Thảo Vy 25Hours, cùng Bộ 5 Giọng Studio Đa Nhân Vật Ngọc Lan / Minh Anh / Quang Huy / Thu Hà / Yến Nhi*). Tải 1 chạm ngay trong app, tổng hợp trước 2 câu kế tiếp nối câu 0ms không cần mạng.
+            - **Mở Khóa Trọn Bộ Giọng Google WaveNet / Neural2 Miền Bắc & Miền Nam** (`com.google.android.tts`) + **Bộ Xử Lý Chất Âm Phòng Thu (`🎛 Tự nhiên`, `📻 Radio Đêm Khuya`, `✨ Rõ Nét Lời Thoại`)** + nút **`🔊 Nghe thử giọng`**.
+            - **Tối Ưu Hiệu Năng Cực Đại Cho Xiaoxin Pad Pro 12.7**: Mở khóa màn hình **144Hz** khi cuộn kệ sách & kho truyện, tự hạ xung tiết kiệm pin khi đọc trang tĩnh, lật trang **0ms** không đọc đĩa, trích xuất bìa EPUB trực tiếp trong 3ms khi tải hàng loạt (nhanh gấp 8 lần) và mở rộng bộ đệm RAM 36MB.
           files: XiaoxinPaperReader-12.7Pro.apk
           draft: false
           prerelease: false

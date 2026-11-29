@@ -53,7 +53,8 @@ class MainActivity : AppCompatActivity(), BatchDownloadManager.Listener {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
-        // Apply Literata Vietnamese serif to Bookshelf headers & pre-warm WebView engine in idle time
+        // Unlock native 144Hz scrolling on Xiaoxin Pad Pro 12.7 + pre-warm WebView engine
+        BookMemoryCache.enableHighRefreshRate144Hz(this)
         val literata = BookMemoryCache.getAssetTypeface(this, "fonts/Literata.ttf")
         binding.tvAppHeaderTitle.typeface = literata
         binding.tvAppHeaderSubtitle.typeface = literata
@@ -206,7 +207,7 @@ class MainActivity : AppCompatActivity(), BatchDownloadManager.Listener {
         }
 
         binding.rootContainer.setBackgroundColor(theme.paperColor)
-        binding.tvAppHeaderTitle.text = "GIẤY MỰC 12.7  •  SIÊU KHO SÁCH v4.0"
+        binding.tvAppHeaderTitle.text = "GIẤY MỰC 12.7  •  AI VOICE STUDIO v5.0"
         binding.tvAppHeaderTitle.setTextColor(theme.inkColor)
         binding.tvAppHeaderSubtitle.setTextColor(theme.mutedColor)
         binding.dividerTop.setBackgroundColor(theme.inkColor)
@@ -233,8 +234,21 @@ class MainActivity : AppCompatActivity(), BatchDownloadManager.Listener {
         binding.paperOverlay.autoTurnProgressRatio = 0f
 
         allBooks = repository.getBooks()
-        bindContinueReading(allBooks.firstOrNull(), theme)
+        val topBook = allBooks.firstOrNull()
+        bindContinueReading(topBook, theme)
         applyFilterAndRender()
+
+        // Pre-warm top book structure in background so tapping "Đọc tiếp" opens in <15ms!
+        if (topBook != null && topBook.format == BookFormat.EPUB) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                val f = java.io.File(topBook.localFilePath)
+                if (f.exists()) {
+                    runCatching {
+                        com.xiaoxin.paperreader.parser.EpubParser.parse(applicationContext, topBook.id, f)
+                    }
+                }
+            }
+        }
     }
 
     private fun bindContinueReading(recent: BookItem?, theme: PaperTheme) {

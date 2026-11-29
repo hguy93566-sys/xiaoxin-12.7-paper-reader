@@ -48,7 +48,7 @@
                     android:layout_height="wrap_content"
                     android:fontFamily="serif"
                     android:letterSpacing="0.04"
-                    android:text="SIÊU KHO SÁCH ĐA NGUỒN  •  v4.0"
+                    android:text="SIÊU KHO SÁCH ĐA NGUỒN  •  v5.0"
                     android:textColor="#1A1A18"
                     android:textSize="19.5sp"
                     android:textStyle="bold" />

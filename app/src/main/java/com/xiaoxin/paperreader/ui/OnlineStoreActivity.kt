@@ -70,6 +70,7 @@ class OnlineStoreActivity : AppCompatActivity(), BatchDownloadManager.Listener {
         binding = ActivityOnlineStoreBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
+        BookMemoryCache.enableHighRefreshRate144Hz(this)
         val literata = BookMemoryCache.getAssetTypeface(this, "fonts/Literata.ttf")
         binding.tvStoreTitle.typeface = literata
         binding.tvStoreSubtitle.typeface = literata
@@ -227,28 +228,8 @@ class OnlineStoreActivity : AppCompatActivity(), BatchDownloadManager.Listener {
                     }
                 }
 
-                runCatching {
-                    val jsonStr = assets.open("github_novels.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
-                    val arr = JSONArray(jsonStr)
-                    for (i in 0 until arr.length()) {
-                        val o = arr.getJSONObject(i)
-                        val t = o.getString("t")
-                        val a = o.optString("a", "Khuyết Danh")
-                        val g = o.optString("g", "Tiểu Thuyết")
-                        list.add(
-                            RemoteBookEntry(
-                                source = BookSourceId.GITHUB_EPUB,
-                                title = t,
-                                author = a,
-                                genre = g,
-                                sizeBytes = o.optLong("s", 0L),
-                                actionUrl = o.getString("u"),
-                                formatBadge = "EPUB",
-                                searchKey = stripVietnamese("$t $a $g")
-                            )
-                        )
-                    }
-                }
+                // Instant RAM-cached load of 2,154 bundled GitHub EPUB novels (<1ms on revisit!)
+                list.addAll(BookMemoryCache.getOrLoadBundledGithubCatalog(this@OnlineStoreActivity))
                 list
             }
             localGithubNovels.clear()
@@ -467,7 +448,7 @@ class OnlineStoreActivity : AppCompatActivity(), BatchDownloadManager.Listener {
 
     override fun onBookImported(title: String) {
         refreshInstalledBookMap()
-        adapter.notifyDataSetChanged()
+        adapter.notifyItemChangedByTitle(title)
     }
 
     // --- Single Book Download & Auto-Open ---
@@ -800,30 +781,40 @@ class OnlineStoreActivity : AppCompatActivity(), BatchDownloadManager.Listener {
         }
     }
 
-    private fun stripVietnamese(s: String): String {
-        if (s.isEmpty()) return ""
-        val norm = Normalizer.normalize(s, Normalizer.Form.NFD)
-        return norm.replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
-            .replace('đ', 'd')
-            .replace('Đ', 'd')
-            .lowercase(Locale.ROOT)
-    }
+    private fun stripVietnamese(s: String): String = BookMemoryCache.fastFoldVietnamese(s)
 
     inner class NovelStoreAdapter : RecyclerView.Adapter<NovelStoreAdapter.NovelVH>() {
         private val items = ArrayList<RemoteBookEntry>()
+        private val urlIndexMap = HashMap<String, Int>(2600)
+        private val titleIndexMap = HashMap<String, Int>(2600)
         private var theme: PaperTheme = PaperTheme.CARTA_1200
         private val swatchPalette = listOf("#C8BFA8", "#B7C4B8", "#C9B8B2", "#B6BFC9", "#CDBF9E", "#C1B7C6")
 
         fun submit(newList: List<RemoteBookEntry>, activeTheme: PaperTheme) {
             items.clear()
             items.addAll(newList)
+            urlIndexMap.clear()
+            titleIndexMap.clear()
+            newList.forEachIndexed { idx, entry ->
+                urlIndexMap[entry.actionUrl] = idx
+                titleIndexMap[entry.title.trim().lowercase(Locale.ROOT)] = idx
+            }
             theme = activeTheme
             notifyDataSetChanged()
         }
 
         fun notifyItemChangedByUrl(url: String) {
-            val idx = items.indexOfFirst { it.actionUrl == url }
-            if (idx >= 0) notifyItemChanged(idx)
+            val idx = urlIndexMap[url] ?: -1
+            if (idx in 0 until items.size) notifyItemChanged(idx)
+        }
+
+        fun notifyItemChangedByTitle(title: String) {
+            val idx = titleIndexMap[title.trim().lowercase(Locale.ROOT)] ?: -1
+            if (idx in 0 until items.size) {
+                notifyItemChanged(idx)
+            } else {
+                notifyDataSetChanged()
+            }
         }
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): NovelVH {
