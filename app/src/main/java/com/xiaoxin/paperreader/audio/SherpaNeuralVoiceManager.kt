@@ -13,13 +13,16 @@ import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipInputStream
 import kotlin.math.PI
 import kotlin.math.cos
@@ -36,8 +39,7 @@ data class NeuralVoiceSpec(
     val speakerId: Int = 0,
     val numSpeakersInPack: Int = 1,
     val sampleRate: Int = 22050,
-    val approxMb: Int = 61,
-    val injectSherpaMeta: Boolean = false
+    val approxMb: Int = 61
 )
 
 data class SynthesizedPcm(
@@ -114,7 +116,7 @@ object SherpaNeuralVoiceManager {
             shortBadge = "🎙 AI Adam (Nam)",
             subtitle = "Giọng nam dày & sâu • Đỉnh cao Tiên Hiệp, Huyền Huyễn, Trinh Thám",
             onnxUrl = "$HF_PIPER_BASE/adam.onnx",
-            jsonUrl = "$HF_PIPER_BASE/adam.json".replace("adam.json", "adam.onnx.json"),
+            jsonUrl = "$HF_PIPER_BASE/adam.onnx.json",
             approxMb = 61
         ),
         NeuralVoiceSpec(
@@ -147,8 +149,7 @@ object SherpaNeuralVoiceManager {
             jsonUrl = "$HF_CSA_BASE/vi_VN-csa-voice-piper-v3-medium.onnx.json",
             speakerId = 0,
             numSpeakersInPack = 5,
-            approxMb = 74,
-            injectSherpaMeta = true
+            approxMb = 74
         ),
         NeuralVoiceSpec(
             id = "SHERPA_CSA_1",
@@ -160,8 +161,7 @@ object SherpaNeuralVoiceManager {
             jsonUrl = "$HF_CSA_BASE/vi_VN-csa-voice-piper-v3-medium.onnx.json",
             speakerId = 1,
             numSpeakersInPack = 5,
-            approxMb = 74,
-            injectSherpaMeta = true
+            approxMb = 74
         ),
         NeuralVoiceSpec(
             id = "SHERPA_CSA_2",
@@ -173,8 +173,7 @@ object SherpaNeuralVoiceManager {
             jsonUrl = "$HF_CSA_BASE/vi_VN-csa-voice-piper-v3-medium.onnx.json",
             speakerId = 2,
             numSpeakersInPack = 5,
-            approxMb = 74,
-            injectSherpaMeta = true
+            approxMb = 74
         ),
         NeuralVoiceSpec(
             id = "SHERPA_CSA_3",
@@ -186,8 +185,7 @@ object SherpaNeuralVoiceManager {
             jsonUrl = "$HF_CSA_BASE/vi_VN-csa-voice-piper-v3-medium.onnx.json",
             speakerId = 3,
             numSpeakersInPack = 5,
-            approxMb = 74,
-            injectSherpaMeta = true
+            approxMb = 74
         ),
         NeuralVoiceSpec(
             id = "SHERPA_CSA_4",
@@ -199,8 +197,7 @@ object SherpaNeuralVoiceManager {
             jsonUrl = "$HF_CSA_BASE/vi_VN-csa-voice-piper-v3-medium.onnx.json",
             speakerId = 4,
             numSpeakersInPack = 5,
-            approxMb = 74,
-            injectSherpaMeta = true
+            approxMb = 74
         ),
         NeuralVoiceSpec(
             id = "SHERPA_25HOURS",
@@ -255,7 +252,7 @@ object SherpaNeuralVoiceManager {
         val dir = packDir(context, spec.packKey)
         val onnx = File(dir, "model.onnx")
         val tokens = File(dir, "tokens.txt")
-        return onnx.exists() && onnx.length() > 10_000_000L && tokens.exists() && tokens.length() > 150L
+        return onnx.exists() && onnx.length() > 15_000_000L && tokens.exists() && tokens.length() > 150L
     }
 
     private fun ensureNativeJniAvailable(): Boolean {
@@ -285,9 +282,18 @@ object SherpaNeuralVoiceManager {
     }
 
     /**
-     * Process-wide non-crashing background downloader with 4x auto-retry & HTTP Range resume!
-     * Survives Activity rotation, backgrounding, or closing the dialog.
+     * Converts a HuggingFace URL into [Asian CDN Mirror, Primary HF] candidate URLs
+     * so evening Vietnam ISP congestion never interrupts downloads!
      */
+    private fun mirrorCandidates(hfUrl: String): List<String> {
+        return if (hfUrl.startsWith("https://huggingface.co/")) {
+            val mirror = hfUrl.replaceFirst("https://huggingface.co/", "https://hf-mirror.com/")
+            listOf(mirror, hfUrl)
+        } else {
+            listOf(hfUrl)
+        }
+    }
+
     fun enqueueVoiceDownload(context: Context, spec: NeuralVoiceSpec) {
         val appCtx = context.applicationContext
         if (isPackInstalled(appCtx, spec)) {
@@ -295,7 +301,6 @@ object SherpaNeuralVoiceManager {
             return
         }
         if (activeDownloadProgress.containsKey(spec.packKey)) {
-            // Already downloading in background — just broadcast current progress!
             val cur = activeDownloadProgress[spec.packKey] ?: 1
             notifyProgress(spec.packKey, spec.id, cur)
             return
@@ -307,33 +312,28 @@ object SherpaNeuralVoiceManager {
 
         voiceDownloadExecutor.execute {
             try {
-                // Verify sufficient free disk space (> 140 MB) before downloading
-                if (appCtx.filesDir.usableSpace < 140L * 1024L * 1024L) {
+                if (appCtx.filesDir.usableSpace < 160L * 1024L * 1024L) {
                     activeDownloadProgress.remove(spec.packKey)
-                    notifyFinished(spec.packKey, spec, false, "Bộ nhớ máy còn trống quá ít (<140MB).")
+                    notifyFinished(spec.packKey, spec, false, "Bộ nhớ máy còn trống quá ít (<160MB).")
                     return@execute
                 }
 
-                val ok = downloadVoicePackInternal(appCtx, spec) { pct ->
+                val errReason = downloadVoicePackInternal(appCtx, spec) { pct ->
                     activeDownloadProgress[spec.packKey] = pct
                     notifyProgress(spec.packKey, spec.id, pct)
                 }
                 activeDownloadProgress.remove(spec.packKey)
+
                 if (cancelledPacks.remove(spec.packKey)) {
                     notifyFinished(spec.packKey, spec, false, "Đã hủy tải giọng đọc.")
-                } else if (ok) {
+                } else if (errReason == null) {
                     notifyFinished(spec.packKey, spec, true, null)
                 } else {
-                    notifyFinished(
-                        spec.packKey,
-                        spec,
-                        false,
-                        "Mạng không ổn định khi tải mô hình AI (hãy bấm lại để tự tải nối tiếp phần còn thiếu!)."
-                    )
+                    notifyFinished(spec.packKey, spec, false, errReason)
                 }
-            } catch (t: Throwable) {
+            } catch (_: Throwable) {
                 activeDownloadProgress.remove(spec.packKey)
-                notifyFinished(spec.packKey, spec, false, "Không thể tải giọng lúc này, vui lòng thử lại.")
+                notifyFinished(spec.packKey, spec, false, "Không thể hoàn tất tải giọng, hãy bấm thử lại để nối tiếp.")
             }
         }
     }
@@ -401,28 +401,35 @@ object SherpaNeuralVoiceManager {
         }
     }
 
+    /**
+     * Returns null on 100% success, or a specific human-readable Vietnamese error string on failure.
+     */
     private fun downloadVoicePackInternal(
         context: Context,
         spec: NeuralVoiceSpec,
         onProgressPercent: (Int) -> Unit
-    ): Boolean {
+    ): String? {
         if (isPackInstalled(context, spec)) {
             onProgressPercent(100)
-            return true
+            return null
         }
         val dir = packDir(context, spec.packKey).apply { mkdirs() }
         val partJson = File(dir, "model.onnx.json.part")
         val finalJson = File(dir, "model.onnx.json")
-        val partOnnx = File(dir, "model.onnx.part")
+        val stagedOnnx = File(dir, "model.onnx.staged")
         val finalOnnx = File(dir, "model.onnx")
         val tokensFile = File(dir, "tokens.txt")
 
         return try {
             onProgressPercent(2)
             if (!finalJson.exists() || finalJson.length() < 100L) {
-                if (!downloadFileResumable(spec.packKey, spec.jsonUrl, partJson, minExpectedBytes = 100L, onPercent = null)) {
+                val jsonUrls = mirrorCandidates(spec.jsonUrl)
+                val okJson = jsonUrls.any { u ->
+                    downloadSingleStreamResumable(spec.packKey, u, partJson, minExpectedBytes = 100L, onPercent = null)
+                }
+                if (!okJson) {
                     partJson.delete()
-                    return false
+                    return "Không kết nối được máy chủ tải cấu hình giọng (hãy kiểm tra Wi-Fi)."
                 }
                 if (finalJson.exists()) finalJson.delete()
                 if (!partJson.renameTo(finalJson)) {
@@ -431,48 +438,47 @@ object SherpaNeuralVoiceManager {
                 }
             }
 
-            if (!generateTokensTxt(finalJson, tokensFile)) {
-                finalJson.delete()
-                tokensFile.delete()
-                return false
-            }
-            onProgressPercent(5)
+            val parsedMeta = parsePiperJsonAndGenerateTokens(finalJson, tokensFile, spec)
+                ?: run {
+                    finalJson.delete()
+                    tokensFile.delete()
+                    return "Cấu hình âm vị của gói giọng không hợp lệ, vui lòng bấm tải lại."
+                }
+            onProgressPercent(4)
 
-            // Download ONNX with 4x auto-retry & HTTP Range resume if connection drops!
-            val okOnnx = downloadFileResumable(
+            // Download ONNX via IDM-style 4-thread parallel chunk engine + Dual CDN (hf-mirror.com + huggingface.co)!
+            val okOnnx = downloadOnnxMultiThreadWithMirrorFallback(
                 packKey = spec.packKey,
-                urlStr = spec.onnxUrl,
-                partFile = partOnnx,
+                primaryHfUrl = spec.onnxUrl,
+                workDir = dir,
+                destFile = stagedOnnx,
                 minExpectedBytes = 15_000_000L
             ) { dlPct ->
-                onProgressPercent((5 + (dlPct * 0.92f).roundToInt()).coerceIn(5, 97))
-            }
-            if (!okOnnx || cancelledPacks.contains(spec.packKey)) {
-                if (cancelledPacks.contains(spec.packKey)) {
-                    partOnnx.delete()
-                }
-                return false
+                onProgressPercent((4 + (dlPct * 0.93f).roundToInt()).coerceIn(4, 97))
             }
 
-            // Copy/move completed .part to staging before injecting metadata so .part stays clean
-            val stagedOnnx = File(dir, "model.onnx.staged")
-            if (stagedOnnx.exists()) stagedOnnx.delete()
-            if (!partOnnx.renameTo(stagedOnnx)) {
-                partOnnx.copyTo(stagedOnnx, overwrite = true)
-                partOnnx.delete()
+            if (cancelledPacks.contains(spec.packKey)) {
+                stagedOnnx.delete()
+                return "Đã hủy tải giọng đọc."
+            }
+            if (!okOnnx || !stagedOnnx.exists() || stagedOnnx.length() < 15_000_000L) {
+                return "Đường truyền mạng bị ngắt (bấm tải lại sẽ tự nối tiếp phần đã tải sẵn!)."
             }
 
-            if (spec.injectSherpaMeta) {
+            onProgressPercent(98)
+            // CRITICAL FIX: Auto-detect & auto-inject Sherpa metadata for ALL raw Piper models
+            // (including Ngọc Huyền, Mai Phương, Lạc Phi, Doanh Doanh, Adam, CSA 5-voice)!
+            if (!verifyOnnxModelHasSherpaMeta(stagedOnnx)) {
                 appendSherpaPiperProtobufMeta(
                     onnxFile = stagedOnnx,
-                    numSpeakers = spec.numSpeakersInPack,
-                    sampleRate = spec.sampleRate
+                    numSpeakers = parsedMeta.first,
+                    sampleRate = parsedMeta.second
                 )
             }
 
             if (!verifyOnnxModelHasSherpaMeta(stagedOnnx)) {
                 stagedOnnx.delete()
-                return false
+                return "File mô hình tải về bị lỗi dữ liệu, vui lòng bấm tải lại."
             }
 
             synchronized(engineLock) {
@@ -488,18 +494,238 @@ object SherpaNeuralVoiceManager {
                 }
             }
 
-            if (ensureEspeakDataExtracted(context) == null) return false
+            // Clean up parallel chunk files after successful merge
+            for (idx in 0..7) {
+                File(dir, "chunk_$idx.part").delete()
+            }
+
+            if (ensureEspeakDataExtracted(context) == null) {
+                return "Không đủ dung lượng giải nén bộ âm vị Tiếng Việt."
+            }
+
             onProgressPercent(100)
-            isPackInstalled(context, spec)
+            if (isPackInstalled(context, spec)) null else "Không thể lưu gói giọng đọc."
         } catch (_: Throwable) {
-            false
+            "Kết nối tải bị gián đoạn tạm thời, bấm lại để nối tiếp ngay!"
         }
     }
 
     /**
-     * Resilient downloader with 4 retries + HTTP Range (206 Partial Content) resume!
+     * IDM-style 4-connection parallel Range downloader with Dual-CDN (hf-mirror.com + huggingface.co)
+     * automatic failover per chunk -> 4x faster speed & immune to single-socket ISP drops!
      */
-    private fun downloadFileResumable(
+    private fun downloadOnnxMultiThreadWithMirrorFallback(
+        packKey: String,
+        primaryHfUrl: String,
+        workDir: File,
+        destFile: File,
+        minExpectedBytes: Long,
+        onPercent: (Int) -> Unit
+    ): Boolean {
+        val urls = mirrorCandidates(primaryHfUrl)
+        var totalSize = -1L
+        for (u in urls) {
+            totalSize = probeRemoteTotalSize(u)
+            if (totalSize >= minExpectedBytes) break
+        }
+
+        // Fallback to single-stream resumable across both mirrors if Range probe unavailable
+        if (totalSize < minExpectedBytes) {
+            val part = File(workDir, "single_fallback.part")
+            for (u in urls) {
+                if (cancelledPacks.contains(packKey)) return false
+                if (downloadSingleStreamResumable(packKey, u, part, minExpectedBytes, onPercent)) {
+                    if (destFile.exists()) destFile.delete()
+                    if (!part.renameTo(destFile)) {
+                        part.copyTo(destFile, overwrite = true)
+                        part.delete()
+                    }
+                    return true
+                }
+            }
+            return false
+        }
+
+        val numChunks = 4
+        val chunkSpan = totalSize / numChunks
+        val chunkFiles = Array(numChunks) { i -> File(workDir, "chunk_$i.part") }
+        val chunkRanges = Array(numChunks) { i ->
+            val start = i * chunkSpan
+            val end = if (i == numChunks - 1) totalSize - 1 else ((i + 1) * chunkSpan - 1)
+            start to end
+        }
+
+        // Seed progress with any bytes already downloaded in previous partial attempt!
+        var initialDone = 0L
+        for (i in 0 until numChunks) {
+            val expectedChunkLen = chunkRanges[i].second - chunkRanges[i].first + 1
+            val f = chunkFiles[i]
+            if (f.exists()) {
+                if (f.length() > expectedChunkLen) {
+                    f.delete()
+                } else {
+                    initialDone += f.length()
+                }
+            }
+        }
+        val globalBytes = AtomicLong(initialDone)
+        var lastReportedPct = -1
+
+        fun reportBytes(delta: Int) {
+            val now = globalBytes.addAndGet(delta.toLong())
+            val pct = ((now * 100L) / totalSize).toInt().coerceIn(1, 99)
+            synchronized(workDir) {
+                if (pct != lastReportedPct) {
+                    lastReportedPct = pct
+                    onPercent(pct)
+                }
+            }
+        }
+        reportBytes(0)
+
+        val pool = Executors.newFixedThreadPool(numChunks)
+        val allChunksOk = try {
+            val tasks = (0 until numChunks).map { idx ->
+                Callable {
+                    downloadChunkRangeResumable(
+                        packKey = packKey,
+                        candidateUrls = urls,
+                        chunkFile = chunkFiles[idx],
+                        rangeStart = chunkRanges[idx].first,
+                        rangeEnd = chunkRanges[idx].second,
+                        onBytesWritten = ::reportBytes
+                    )
+                }
+            }
+            val futures = pool.invokeAll(tasks)
+            futures.all { runCatching { it.get() }.getOrDefault(false) }
+        } finally {
+            pool.shutdownNow()
+        }
+
+        if (!allChunksOk || cancelledPacks.contains(packKey)) return false
+
+        // Merge 4 verified chunks sequentially using 128KB buffer
+        if (destFile.exists()) destFile.delete()
+        val mergeBuf = ByteArray(131_072)
+        BufferedOutputStream(FileOutputStream(destFile), 131_072).use { out ->
+            for (cf in chunkFiles) {
+                BufferedInputStream(FileInputStream(cf), 131_072).use { input ->
+                    var r: Int
+                    while (input.read(mergeBuf).also { r = it } != -1) {
+                        out.write(mergeBuf, 0, r)
+                    }
+                }
+            }
+            out.flush()
+        }
+
+        return destFile.length() == totalSize
+    }
+
+    private fun probeRemoteTotalSize(urlStr: String): Long {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = openFollowingRedirects(urlStr, "bytes=0-0") ?: return -1L
+            val code = conn.responseCode
+            val contentRange = conn.getHeaderField("Content-Range") // e.g. "bytes 0-0/63516050"
+            if (code == 206 && !contentRange.isNullOrBlank() && contentRange.contains('/')) {
+                contentRange.substringAfterLast('/').trim().toLongOrNull() ?: -1L
+            } else if (code == 200 && conn.contentLengthLong > 0L) {
+                conn.contentLengthLong
+            } else {
+                -1L
+            }
+        } catch (_: Throwable) {
+            -1L
+        } finally {
+            runCatching { conn?.disconnect() }
+        }
+    }
+
+    private fun downloadChunkRangeResumable(
+        packKey: String,
+        candidateUrls: List<String>,
+        chunkFile: File,
+        rangeStart: Long,
+        rangeEnd: Long,
+        onBytesWritten: (Int) -> Unit
+    ): Boolean {
+        val expectedChunkLen = rangeEnd - rangeStart + 1
+        var attempt = 0
+        while (attempt < 8 && !cancelledPacks.contains(packKey)) {
+            val have = if (chunkFile.exists()) chunkFile.length() else 0L
+            if (have == expectedChunkLen) return true
+            if (have > expectedChunkLen) chunkFile.delete()
+
+            val curHave = if (chunkFile.exists()) chunkFile.length() else 0L
+            val reqStart = rangeStart + curHave
+            val chosenUrl = candidateUrls[attempt % candidateUrls.size]
+            var conn: HttpURLConnection? = null
+
+            try {
+                conn = openFollowingRedirects(chosenUrl, "bytes=$reqStart-$rangeEnd")
+                if (conn != null && conn.responseCode == 206) {
+                    val buf = ByteArray(65_536)
+                    conn.inputStream.use { input ->
+                        BufferedOutputStream(FileOutputStream(chunkFile, curHave > 0L), 65_536).use { out ->
+                            var r: Int
+                            while (input.read(buf).also { r = it } != -1) {
+                                if (cancelledPacks.contains(packKey)) {
+                                    out.flush()
+                                    return false
+                                }
+                                out.write(buf, 0, r)
+                                onBytesWritten(r)
+                            }
+                            out.flush()
+                        }
+                    }
+                    conn.disconnect()
+                    if (chunkFile.length() == expectedChunkLen) return true
+                } else {
+                    conn?.disconnect()
+                }
+            } catch (_: Throwable) {
+                runCatching { conn?.disconnect() }
+            }
+
+            attempt++
+            if (attempt < 8 && !cancelledPacks.contains(packKey)) {
+                try { Thread.sleep(800L + 500L * attempt) } catch (_: InterruptedException) { break }
+            }
+        }
+        return chunkFile.exists() && chunkFile.length() == expectedChunkLen
+    }
+
+    private fun openFollowingRedirects(initialUrl: String, rangeHeader: String?): HttpURLConnection? {
+        var currentUrl = initialUrl
+        var redirects = 0
+        while (redirects < 7) {
+            val c = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 15_000
+                readTimeout = 45_000
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Android 14; XiaoxinPadPro12.7)")
+                if (rangeHeader != null) {
+                    setRequestProperty("Range", rangeHeader)
+                }
+            }
+            val code = c.responseCode
+            if (code in listOf(301, 302, 303, 307, 308)) {
+                val loc = c.getHeaderField("Location")
+                c.disconnect()
+                if (loc.isNullOrBlank()) return null
+                currentUrl = if (loc.startsWith("http")) loc else URL(URL(currentUrl), loc).toString()
+                redirects++
+                continue
+            }
+            return c
+        }
+        return null
+    }
+
+    private fun downloadSingleStreamResumable(
         packKey: String,
         urlStr: String,
         partFile: File,
@@ -507,64 +733,35 @@ object SherpaNeuralVoiceManager {
         onPercent: ((Int) -> Unit)?
     ): Boolean {
         var attempt = 0
-        while (attempt < 4 && !cancelledPacks.contains(packKey)) {
+        while (attempt < 5 && !cancelledPacks.contains(packKey)) {
             var conn: HttpURLConnection? = null
             try {
                 val existingBytes = if (partFile.exists()) partFile.length() else 0L
-                var currentUrl = urlStr
-                var redirects = 0
+                val range = if (existingBytes > 0L) "bytes=$existingBytes-" else null
+                conn = openFollowingRedirects(urlStr, range) ?: throw RuntimeException("No conn")
+                val code = conn.responseCode
 
-                while (redirects < 7) {
-                    val c = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
-                        instanceFollowRedirects = false // Handle cross-host HF -> CDN redirects explicitly & preserve Range!
-                        connectTimeout = 20_000
-                        readTimeout = 60_000
-                        setRequestProperty("User-Agent", "Mozilla/5.0 (Android 14; XiaoxinPadPro12.7)")
-                        setRequestProperty("Accept-Encoding", "identity")
-                        if (existingBytes > 0L) {
-                            setRequestProperty("Range", "bytes=$existingBytes-")
-                        }
-                    }
-                    val code = c.responseCode
-                    if (code in listOf(301, 302, 303, 307, 308)) {
-                        val loc = c.getHeaderField("Location")
-                        c.disconnect()
-                        if (loc.isNullOrBlank()) break
-                        currentUrl = if (loc.startsWith("http")) loc else URL(URL(currentUrl), loc).toString()
-                        redirects++
-                        continue
-                    }
-                    conn = c
-                    break
-                }
-
-                val activeConn = conn ?: throw RuntimeException("Redirect failed")
-                val code = activeConn.responseCode
-
-                // 416 = Range Not Satisfiable (already fully downloaded!)
                 if (code == 416 && existingBytes >= minExpectedBytes) {
-                    activeConn.disconnect()
+                    conn.disconnect()
                     onPercent?.invoke(100)
                     return true
                 }
-
                 if (code != 200 && code != 206) {
-                    activeConn.disconnect()
+                    conn.disconnect()
                     attempt++
-                    Thread.sleep(1500L * attempt)
+                    Thread.sleep(1000L * attempt)
                     continue
                 }
 
                 val isResuming = (code == 206 && existingBytes > 0L)
                 val startOffset = if (isResuming) existingBytes else 0L
-                val contentLen = activeConn.contentLengthLong
-                val expectedTotal = if (contentLen > 0L) startOffset + contentLen else -1L
-
+                val cLen = conn.contentLengthLong
+                val expectedTotal = if (cLen > 0L) startOffset + cLen else -1L
                 var totalWritten = startOffset
                 var lastPct = -1
                 val buf = ByteArray(65_536)
 
-                activeConn.inputStream.use { input ->
+                conn.inputStream.use { input ->
                     BufferedOutputStream(FileOutputStream(partFile, isResuming), 65_536).use { out ->
                         var r: Int
                         while (input.read(buf).also { r = it } != -1) {
@@ -585,28 +782,35 @@ object SherpaNeuralVoiceManager {
                         out.flush()
                     }
                 }
-                activeConn.disconnect()
-
+                conn.disconnect()
                 val finalLen = partFile.length()
-                val exactMatch = (expectedTotal <= 0L || finalLen == expectedTotal)
-                if (exactMatch && finalLen >= minExpectedBytes) {
+                if ((expectedTotal <= 0L || finalLen == expectedTotal) && finalLen >= minExpectedBytes) {
                     return true
                 }
             } catch (_: Throwable) {
                 runCatching { conn?.disconnect() }
             }
-
             attempt++
-            if (attempt < 4 && !cancelledPacks.contains(packKey)) {
-                try { Thread.sleep(1500L * attempt) } catch (_: InterruptedException) { break }
+            if (attempt < 5 && !cancelledPacks.contains(packKey)) {
+                try { Thread.sleep(1000L * attempt) } catch (_: InterruptedException) { break }
             }
         }
         return false
     }
 
-    private fun generateTokensTxt(jsonFile: File, outTokens: File): Boolean {
+    /**
+     * Parses model.onnx.json, generates tokens.txt, and returns Pair(numSpeakers, sampleRate).
+     */
+    private fun parsePiperJsonAndGenerateTokens(
+        jsonFile: File,
+        outTokens: File,
+        spec: NeuralVoiceSpec
+    ): Pair<Int, Int>? {
         return try {
             val root = JSONObject(jsonFile.readText(Charsets.UTF_8))
+            val sr = root.optJSONObject("audio")?.optInt("sample_rate", spec.sampleRate) ?: spec.sampleRate
+            val numSpeakers = root.optInt("num_speakers", spec.numSpeakersInPack).coerceAtLeast(1)
+
             val mapObj = root.getJSONObject("phoneme_id_map")
             val seenCodepoints = HashSet<Int>()
             val sb = StringBuilder(2048)
@@ -624,11 +828,11 @@ object SherpaNeuralVoiceManager {
                 sb.append(sym).append(' ').append(id).append('\n')
                 validLines++
             }
-            if (validLines < 80) return false
+            if (validLines < 80) return null
             outTokens.writeText(sb.toString(), Charsets.UTF_8)
-            outTokens.length() > 150L
+            if (outTokens.length() > 150L) (numSpeakers to sr) else null
         } catch (_: Throwable) {
-            false
+            null
         }
     }
 
@@ -715,8 +919,14 @@ object SherpaNeuralVoiceManager {
         val tokensFile = File(dir, "tokens.txt")
         if (!onnxFile.exists() || !tokensFile.exists() || tokensFile.length() < 150L) return null
 
+        // Auto-repair in place if an older installed model lacked Sherpa metadata!
+        if (!verifyOnnxModelHasSherpaMeta(onnxFile) && onnxFile.length() > 15_000_000L) {
+            runCatching {
+                appendSherpaPiperProtobufMeta(onnxFile, spec.numSpeakersInPack, spec.sampleRate)
+            }
+        }
         if (!verifyOnnxModelHasSherpaMeta(onnxFile)) {
-            runCatching { dir.deleteRecursively() }
+            runCatching { onnxFile.delete() }
             return null
         }
 

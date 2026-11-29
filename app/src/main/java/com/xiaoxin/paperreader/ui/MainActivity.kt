@@ -212,7 +212,7 @@ class MainActivity : AppCompatActivity(), BatchDownloadManager.Listener {
         }
 
         binding.rootContainer.setBackgroundColor(theme.paperColor)
-        binding.tvAppHeaderTitle.text = "GIẤY MỰC 12.7  •  AI VOICE STUDIO v5.2"
+        binding.tvAppHeaderTitle.text = "GIẤY MỰC 12.7  •  AI VOICE STUDIO v5.3"
         binding.tvAppHeaderTitle.setTextColor(theme.inkColor)
         binding.tvAppHeaderSubtitle.setTextColor(theme.mutedColor)
         binding.dividerTop.setBackgroundColor(theme.inkColor)
