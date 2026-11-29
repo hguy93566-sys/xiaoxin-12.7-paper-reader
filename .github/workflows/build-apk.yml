@@ -73,17 +73,21 @@ jobs:
       - name: Publish GitHub Release with Direct APK Download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.5.${{ github.run_number }}
-          name: "Giấy Mực 12.7 Pro - Bản Kho Truyện Xuyên Không GitHub v3.5 (#${{ github.run_number }})"
+          tag_name: v4.0.${{ github.run_number }}
+          name: "Giấy Mực 12.7 Pro - Siêu Kho Đa Nguồn & Tải Tất Cả v4.0 (#${{ github.run_number }})"
           body: |
-            ### 🌌 Giấy Mực 12.7 (v3.5) — Kho Tiểu Thuyết Xuyên Không & Tiên Hiệp Online Từ GitHub
+            ### 🌐 Giấy Mực 12.7 (v4.0) — Siêu Kho Sách Đa Nguồn & Tải Tất Cả Hàng Loạt Chạy Nền
             
-            **Tải trực tiếp file `XiaoxinPaperReader-12.7Pro.apk` ở mục Assets bên dưới (cài đè trực tiếp giữ nguyên dữ liệu).**
+            **Tải trực tiếp file `XiaoxinPaperReader-12.7Pro.apk` ở mục Assets bên dưới (cài đè trực tiếp giữ nguyên tủ sách & tiến độ).**
             
-            #### Tính năng mới trong v3.5:
-            - **Kho Tiểu Thuyết Online GitHub (>2.150 bộ EPUB trọn bộ tiếng Việt)**: Tích hợp sẵn danh mục hàng trăm bộ **Xuyên Không, Trọng Sinh, Hệ Thống, Tiên Hiệp, Huyền Huyễn, Đô Thị, Ngôn Tình, Kiếm Hiệp** lưu trữ trực tiếp trên cụm kho GitHub công khai (`alokillgtv07/base_epub_1..5` & `basetxt`).
-            - **Tìm kiếm không dấu tức thì (`< 2ms`) & Tải 1 chạm**: Bấm vào bất kỳ bộ truyện nào để tải `.epub` có thanh phần trăm trực tiếp, tự trích xuất ảnh bìa + mục lục chương và mở đọc ngay trên màn 12.7" 2 trang đôi (hoặc bấm Nghe sách AI v3.0).
-            - **Trình quét Repo GitHub đa năng (`🔗 + Nạp Repo GitHub khác`)**: Nhập bất kỳ tên repo công khai nào dạng `owner/repo` (VD: `anhvu6803/utebook`) hoặc dán link file `.epub/.txt/.pdf`, ứng dụng tự quét cây thư mục GitHub và nạp toàn bộ sách vào kho cho bạn.
+            #### Nâng cấp mới trong v4.0:
+            - **Tính năng `⬇ Tải Tất Cả` hàng loạt chạy nền 3 luồng (`BatchDownloadManager`)**: Tải nhanh 15 / 40 / 100 / 300 cuốn hoặc **TOÀN BỘ danh sách đang hiện** từ bất kỳ nguồn nào. Hỗ trợ Tạm dừng / Tiếp tục / Dừng, tự bỏ qua sách đã có, và cho phép vừa đọc sách ngoài kệ vừa tự nạp thêm sách mới ở nền.
+            - **5 Nguồn Tải Sách Khổng Lồ Tích Hợp Trực Tiếp (`MultiSourceProviders`)**:
+              1. **`📦 GitHub EPUB (2.154 bộ trọn bộ)`**: Xuyên Không, Hệ Thống, Tiên Hiệp, Đô Thị, Ngôn Tình, Kiếm Hiệp.
+              2. **`🔥 TruyenFull.live (Xuyên Không / Trọng Sinh / Tiên Hiệp)`**: Kho truyện chữ lớn nhất VN, tìm kiếm trực tuyến & tự gom chương đa luồng đóng gói thành sách Offline có mục lục.
+              3. **`🏛 Thư Viện Số Dilib.vn (16.000+ Ebook)`**: Đầy đủ Tiểu Thuyết, Văn Học, Tâm Lý - Kỹ Năng, Kinh Doanh, Lịch Sử, Bí Ẩn, Triết Học (tải thẳng file `.epub` / `.pdf`).
+              4. **`⚡ GitHub UTEBook (280+ bộ dịch)`**: Tiên Hiệp, Hệ Thống, Xuyên Việt & Đô Thị từ `anhvu6803/utebook`.
+              5. **`🌍 Project Gutenberg (70.000+ sách kinh điển .EPUB)`** + **Trình quét mọi Repo GitHub (`owner/repo`) & Link trực tiếp**.
           files: XiaoxinPaperReader-12.7Pro.apk
           draft: false
           prerelease: false

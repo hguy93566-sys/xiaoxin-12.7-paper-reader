@@ -74,7 +74,7 @@
                 android:gravity="center"
                 android:paddingStart="14dp"
                 android:paddingEnd="14dp"
-                android:text="🌐 Kho Truyện Xuyên Không (GitHub)"
+                android:text="🌐 Siêu Kho Sách Đa Nguồn"
                 android:textColor="#F3F2EC"
                 android:textSize="12.5sp"
                 android:textStyle="bold" />

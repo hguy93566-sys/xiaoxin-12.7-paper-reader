@@ -20,6 +20,8 @@ import com.xiaoxin.paperreader.databinding.ActivityMainBinding
 import com.xiaoxin.paperreader.model.BookFormat
 import com.xiaoxin.paperreader.model.BookItem
 import com.xiaoxin.paperreader.model.PaperTheme
+import com.xiaoxin.paperreader.network.BatchDownloadManager
+import com.xiaoxin.paperreader.network.BatchStatusSnapshot
 import com.xiaoxin.paperreader.storage.BookMemoryCache
 import com.xiaoxin.paperreader.storage.LibraryRepository
 import com.xiaoxin.paperreader.storage.StarterBooks
@@ -27,7 +29,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-class MainActivity : AppCompatActivity() {
+class MainActivity : AppCompatActivity(), BatchDownloadManager.Listener {
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var repository: LibraryRepository
@@ -71,6 +73,28 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        BatchDownloadManager.addListener(this)
+        refreshLibraryUi()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        BatchDownloadManager.removeListener(this)
+    }
+
+    override fun onBatchProgress(status: BatchStatusSnapshot) {
+        if (status.isRunning) {
+            binding.tvAppHeaderSubtitle.text =
+                "⚡ Đang tải nền vào tủ sách: ${status.completedCount}/${status.totalQueued} cuốn (${status.currentTitle})"
+        } else {
+            binding.tvAppHeaderSubtitle.text =
+                "Tủ sách E-Ink mô phỏng • Tối ưu màn hình lớn 12.7 inch"
+        }
+    }
+
+    override fun onSingleItemProgress(actionUrl: String, percent: Int?) {}
+
+    override fun onBookImported(title: String) {
         refreshLibraryUi()
     }
 
@@ -182,7 +206,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.rootContainer.setBackgroundColor(theme.paperColor)
-        binding.tvAppHeaderTitle.text = "GIẤY MỰC 12.7  •  KHO XUYÊN KHÔNG v3.5"
+        binding.tvAppHeaderTitle.text = "GIẤY MỰC 12.7  •  SIÊU KHO SÁCH v4.0"
         binding.tvAppHeaderTitle.setTextColor(theme.inkColor)
         binding.tvAppHeaderSubtitle.setTextColor(theme.mutedColor)
         binding.dividerTop.setBackgroundColor(theme.inkColor)
