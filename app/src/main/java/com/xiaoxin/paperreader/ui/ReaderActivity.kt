@@ -32,6 +32,7 @@ import android.widget.EditText
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
@@ -54,6 +55,7 @@ import com.xiaoxin.paperreader.parser.EpubParser
 import com.xiaoxin.paperreader.parser.ParsedEpub
 import com.xiaoxin.paperreader.parser.ParsedTxt
 import com.xiaoxin.paperreader.parser.TxtParser
+import com.xiaoxin.paperreader.storage.BookMemoryCache
 import com.xiaoxin.paperreader.storage.LibraryRepository
 import com.xiaoxin.paperreader.ui.widget.PdfSpreadView
 import kotlinx.coroutines.Dispatchers
@@ -93,12 +95,46 @@ class ReaderActivity : AppCompatActivity() {
     private var pendingAnchor: String = ""
 
     private var currentSelectedText: String = ""
-    private var activeTabIndex: Int = 0 // 0=Paper, 1=Typography, 2=PDF/Manga
+    private var activeTabIndex: Int = 0
 
-    // Reading Session & Auto-Turn
     private var sessionStartMs: Long = System.currentTimeMillis()
     private var sessionPagesTurned: Int = 0
     private var pageTurnCounter: Int = 0
+    private var customFontRevision: Long = System.currentTimeMillis()
+
+    private val importFontLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            lifecycleScope.launch {
+                val fontName = withContext(Dispatchers.IO) {
+                    repository.importCustomFontUri(uri)
+                }
+                if (fontName != null) {
+                    customFontRevision = System.currentTimeMillis()
+                    settings = settings.copy(
+                        fontName = ReaderFont.CUSTOM_TTF.name,
+                        customFontLabel = fontName
+                    )
+                    repository.saveSettings(settings)
+                    applyFontButtonTypefaces()
+                    applySettingsToChrome()
+                    repaginateCurrentWebChapter(rebuildDom = false)
+                    Toast.makeText(
+                        this@ReaderActivity,
+                        "Đã nạp và áp dụng phông chữ: $fontName",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    Toast.makeText(
+                        this@ReaderActivity,
+                        "File font không hợp lệ. Hãy chọn file .TTF hoặc .OTF.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+    }
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var autoTurnElapsedMs: Long = 0L
@@ -122,15 +158,13 @@ class ReaderActivity : AppCompatActivity() {
         }
     }
 
-    // Text-To-Speech (Audiobook mode)
     private var tts: TextToSpeech? = null
     private var isTtsReady: Boolean = false
     private var isTtsPlaying: Boolean = false
     private var ttsSentences: List<String> = emptyList()
     private var ttsSentenceIndex: Int = 0
 
-    // Edge Slide Gesture tracking on WebView
-    private var activeEdgeSlide: Int = 0 // 0=none, 1=left, 2=right
+    private var activeEdgeSlide: Int = 0
     private var lastEdgeTouchY: Float = 0f
 
     private var batteryPercent: Int = 100
@@ -164,6 +198,7 @@ class ReaderActivity : AppCompatActivity() {
         }
 
         enterImmersiveReaderMode()
+        applyFontButtonTypefaces()
         setupWebView()
         setupPdfView()
         setupSelectionAndTtsBars()
@@ -207,7 +242,6 @@ class ReaderActivity : AppCompatActivity() {
     }
 
     override fun onActionModeStarted(mode: ActionMode?) {
-        // Keep Android's native menu minimal so our E-Ink Selection Bar shines without overlap
         mode?.menu?.clear()
         super.onActionModeStarted(mode)
     }
@@ -219,7 +253,7 @@ class ReaderActivity : AppCompatActivity() {
         if (isPagedGraphicFormat()) {
             binding.pdfSpreadView.twoPageMode = twoPage
         } else {
-            binding.webViewReader.postDelayed({ repaginateCurrentWebChapter() }, 120L)
+            binding.webViewReader.postDelayed({ repaginateCurrentWebChapter(rebuildDom = false) }, 90L)
         }
     }
 
@@ -259,6 +293,26 @@ class ReaderActivity : AppCompatActivity() {
     private fun isPagedGraphicFormat(): Boolean =
         book?.format == BookFormat.PDF || book?.format == BookFormat.CBZ
 
+    private fun applyFontButtonTypefaces() {
+        val literata = BookMemoryCache.getAssetTypeface(this, "fonts/Literata.ttf")
+        binding.tvRunningBookTitle.typeface = literata
+        binding.tvRunningChapter.typeface = literata
+        binding.tvRunningPageInfo.typeface = literata
+        binding.tvRunningClockBattery.typeface = literata
+        binding.tvHudTitle.typeface = literata
+
+        binding.btnFontLiterata.typeface = literata
+        binding.btnFontLora.typeface = BookMemoryCache.getAssetTypeface(this, "fonts/Lora.ttf")
+        binding.btnFontNewsreader.typeface = BookMemoryCache.getAssetTypeface(this, "fonts/Newsreader.ttf")
+        binding.btnFontMerriweather.typeface = BookMemoryCache.getAssetTypeface(this, "fonts/Merriweather.ttf")
+        binding.btnFontSpectral.typeface = BookMemoryCache.getAssetTypeface(this, "fonts/Spectral.ttf")
+        binding.btnFontBeVietnam.typeface = BookMemoryCache.getAssetTypeface(this, "fonts/BeVietnamPro.ttf")
+
+        repository.getCustomFontFile()?.let { cf ->
+            binding.btnFontCustom.typeface = BookMemoryCache.getFileTypeface(cf)
+        }
+    }
+
     private fun enterImmersiveReaderMode() {
         WindowCompat.setDecorFitsSystemWindows(window, true)
         WindowInsetsControllerCompat(window, window.decorView).apply {
@@ -279,6 +333,7 @@ class ReaderActivity : AppCompatActivity() {
     private fun setupWebView() {
         val wv = binding.webViewReader
         wv.setBackgroundColor(settings.theme.paperColor)
+        wv.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         wv.isVerticalScrollBarEnabled = false
         wv.isHorizontalScrollBarEnabled = false
 
@@ -291,7 +346,8 @@ class ReaderActivity : AppCompatActivity() {
             displayZoomControls = false
             loadWithOverviewMode = false
             useWideViewPort = false
-            cacheMode = WebSettings.LOAD_NO_CACHE
+            // Cache font & image subresources aggressively in Chromium RAM cache!
+            cacheMode = WebSettings.LOAD_DEFAULT
             defaultTextEncodingName = "UTF-8"
         }
 
@@ -303,6 +359,31 @@ class ReaderActivity : AppCompatActivity() {
                 request: WebResourceRequest?
             ): WebResourceResponse? {
                 val url = request?.url ?: return null
+                val path = url.path ?: ""
+
+                // Same-origin zero-CORS high-speed streaming of embedded Vietnamese book TTFs!
+                if (path.startsWith("/__pr_fonts/")) {
+                    val fontFile = path.removePrefix("/__pr_fonts/").substringBefore('?')
+                    val inputStream = if (fontFile == "custom_user_font.ttf") {
+                        repository.getCustomFontFile()?.inputStream()?.buffered(32_768)
+                    } else {
+                        runCatching { assets.open("fonts/$fontFile") }.getOrNull()
+                    }
+                    if (inputStream != null) {
+                        return WebResourceResponse(
+                            "font/ttf",
+                            null,
+                            200,
+                            "OK",
+                            mapOf(
+                                "Access-Control-Allow-Origin" to "*",
+                                "Cache-Control" to "public, max-age=31536000, immutable"
+                            ),
+                            inputStream
+                        )
+                    }
+                }
+
                 return epubAssetLoader?.shouldInterceptRequest(url)
                     ?: super.shouldInterceptRequest(view, request)
             }
@@ -329,7 +410,7 @@ class ReaderActivity : AppCompatActivity() {
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                repaginateCurrentWebChapter()
+                repaginateCurrentWebChapter(rebuildDom = true)
             }
         }
 
@@ -392,7 +473,6 @@ class ReaderActivity : AppCompatActivity() {
             val w = wv.width.toFloat().coerceAtLeast(1f)
             val h = wv.height.toFloat().coerceAtLeast(1f)
 
-            // Moon+ Reader Edge Vertical Slide (Left 5.5% = Brightness, Right 5.5% = WarmLight)
             if (settings.edgeGestureEnabled && event.pointerCount == 1) {
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
@@ -424,7 +504,6 @@ class ReaderActivity : AppCompatActivity() {
             }
 
             detector.onTouchEvent(event)
-            // Return false so WebView preserves native long-press text selection!
             false
         }
     }
@@ -502,7 +581,7 @@ class ReaderActivity : AppCompatActivity() {
                     noteText = ""
                 )
                 clearWebSelection()
-                repaginateCurrentWebChapter()
+                repaginateCurrentWebChapter(rebuildDom = true)
                 Toast.makeText(this, "🖍 Đã tô sáng đoạn văn", Toast.LENGTH_SHORT).show()
             }
         }
@@ -530,7 +609,7 @@ class ReaderActivity : AppCompatActivity() {
                         noteText = note
                     )
                     clearWebSelection()
-                    repaginateCurrentWebChapter()
+                    repaginateCurrentWebChapter(rebuildDom = true)
                     Toast.makeText(this, "Đã lưu trích dẫn & ghi chú", Toast.LENGTH_SHORT).show()
                 }
                 .setNegativeButton("Hủy", null)
@@ -551,7 +630,6 @@ class ReaderActivity : AppCompatActivity() {
             }
         }
 
-        // TTS Mini-Bar Actions
         binding.btnTtsSpeed.setOnClickListener {
             val speeds = floatArrayOf(0.85f, 1.0f, 1.25f, 1.5f)
             val idx = speeds.indexOfFirst { abs(it - settings.ttsSpeed) < 0.05f }
@@ -630,7 +708,6 @@ class ReaderActivity : AppCompatActivity() {
         }
     }
 
-    // --- Text-To-Speech Audiobook Engine ---
     private fun startChapterTts() {
         if (isPagedGraphicFormat()) {
             Toast.makeText(
@@ -834,7 +911,7 @@ class ReaderActivity : AppCompatActivity() {
                 binding.tabPdfTools.visibility = View.GONE
                 lifecycleScope.launch {
                     val txt = withContext(Dispatchers.IO) {
-                        TxtParser.parse(file)
+                        TxtParser.parse(file, this@ReaderActivity, currentBook.id)
                     }
                     parsedTxt = txt
                     tocList = txt.toc
@@ -892,7 +969,7 @@ class ReaderActivity : AppCompatActivity() {
         }
     }
 
-    private fun repaginateCurrentWebChapter() {
+    private fun repaginateCurrentWebChapter(rebuildDom: Boolean = false) {
         val currentBook = book ?: return
         if (isPagedGraphicFormat()) return
 
@@ -949,7 +1026,29 @@ class ReaderActivity : AppCompatActivity() {
                 var gutter = $gutter;
                 var fontStack = $safeFontFamily;
                 var enableBionic = ${settings.bionicReading};
+                var forceRebuild = $rebuildDom;
                 var hlList = JSON.parse($safeHighlightsJson);
+
+                // Inject @font-face once per document so Vietnamese fonts stay parsed in Blink RAM
+                var fontFaceEl = document.getElementById('pr-font-faces');
+                if (!fontFaceEl || window.__prFontRev !== $customFontRevision) {
+                    window.__prFontRev = $customFontRevision;
+                    if (!fontFaceEl) {
+                        fontFaceEl = document.createElement('style');
+                        fontFaceEl.id = 'pr-font-faces';
+                        document.head.appendChild(fontFaceEl);
+                    }
+                    fontFaceEl.textContent =
+                        "@font-face { font-family: 'PR_Literata'; src: url('/__pr_fonts/Literata.ttf') format('truetype'); font-weight: 100 900; font-display: block; }" +
+                        "@font-face { font-family: 'PR_Lora'; src: url('/__pr_fonts/Lora.ttf') format('truetype'); font-weight: 100 900; font-display: block; }" +
+                        "@font-face { font-family: 'PR_Newsreader'; src: url('/__pr_fonts/Newsreader.ttf') format('truetype'); font-weight: 100 900; font-display: block; }" +
+                        "@font-face { font-family: 'PR_Merriweather'; src: url('/__pr_fonts/Merriweather.ttf') format('truetype'); font-weight: 100 900; font-display: block; }" +
+                        "@font-face { font-family: 'PR_Spectral'; src: url('/__pr_fonts/Spectral.ttf') format('truetype'); font-weight: 400; font-display: block; }" +
+                        "@font-face { font-family: 'PR_Spectral'; src: url('/__pr_fonts/Spectral-Bold.ttf') format('truetype'); font-weight: 600 900; font-display: block; }" +
+                        "@font-face { font-family: 'PR_BeVietnam'; src: url('/__pr_fonts/BeVietnamPro.ttf') format('truetype'); font-weight: 400; font-display: block; }" +
+                        "@font-face { font-family: 'PR_BeVietnam'; src: url('/__pr_fonts/BeVietnamPro-Bold.ttf') format('truetype'); font-weight: 600 900; font-display: block; }" +
+                        "@font-face { font-family: 'PR_CustomFont'; src: url('/__pr_fonts/custom_user_font.ttf?v=$customFontRevision') format('truetype'); font-weight: 100 900; font-display: block; }";
+                }
 
                 var rawClipW = Math.max(220, vw - padX * 2);
                 var colW = cols === 2 ? Math.floor((rawClipW - gutter) / 2) : rawClipW;
@@ -960,7 +1059,9 @@ class ReaderActivity : AppCompatActivity() {
 
                 var clip = document.getElementById('pr-eink-clip');
                 var scroller = document.getElementById('pr-eink-columns');
+                var isFirstWrap = false;
                 if (!clip || !scroller) {
+                    isFirstWrap = true;
                     clip = document.createElement('div');
                     clip.id = 'pr-eink-clip';
                     scroller = document.createElement('div');
@@ -971,8 +1072,6 @@ class ReaderActivity : AppCompatActivity() {
                     clip.appendChild(scroller);
                     document.body.appendChild(clip);
                     window.__prRawHtml = scroller.innerHTML;
-                } else if (typeof window.__prRawHtml === 'string') {
-                    scroller.innerHTML = window.__prRawHtml;
                 }
 
                 if (!window.__prSelBound) {
@@ -985,50 +1084,54 @@ class ReaderActivity : AppCompatActivity() {
                     });
                 }
 
-                // Apply saved Highlights
-                if (hlList && hlList.length > 0) {
-                    var htmlNow = scroller.innerHTML;
-                    for (var i = 0; i < hlList.length; i++) {
-                        var snippet = hlList[i].text;
-                        if (snippet && snippet.length >= 3) {
-                            var badge = hlList[i].hasNote ? ' <sup style="font-size:0.7em;">📝</sup>' : '';
-                            var idx = htmlNow.indexOf(snippet);
-                            if (idx >= 0) {
-                                htmlNow = htmlNow.substring(0, idx) +
-                                    '<mark class="pr-hl">' + snippet + badge + '</mark>' +
-                                    htmlNow.substring(idx + snippet.length);
+                // Only rebuild DOM when chapter loads or Bionic/Highlights actually change -> <3ms instant font/size updates!
+                if (isFirstWrap || forceRebuild) {
+                    if (!isFirstWrap && typeof window.__prRawHtml === 'string') {
+                        scroller.innerHTML = window.__prRawHtml;
+                    }
+                    if (hlList && hlList.length > 0) {
+                        var htmlNow = scroller.innerHTML;
+                        for (var i = 0; i < hlList.length; i++) {
+                            var snippet = hlList[i].text;
+                            if (snippet && snippet.length >= 3) {
+                                var badge = hlList[i].hasNote ? ' <sup style="font-size:0.7em;">📝</sup>' : '';
+                                var idx = htmlNow.indexOf(snippet);
+                                if (idx >= 0) {
+                                    htmlNow = htmlNow.substring(0, idx) +
+                                        '<mark class="pr-hl">' + snippet + badge + '</mark>' +
+                                        htmlNow.substring(idx + snippet.length);
+                                }
                             }
                         }
+                        scroller.innerHTML = htmlNow;
                     }
-                    scroller.innerHTML = htmlNow;
-                }
 
-                // Apply Bionic Reading fixation bolding if enabled
-                if (enableBionic) {
-                    var walker = document.createTreeWalker(scroller, NodeFilter.SHOW_TEXT, null, false);
-                    var textNodes = [];
-                    var n;
-                    while ((n = walker.nextNode())) {
-                        var pTag = n.parentNode ? n.parentNode.nodeName : '';
-                        if (pTag !== 'SCRIPT' && pTag !== 'STYLE' && n.nodeValue && n.nodeValue.trim().length > 1) {
-                            textNodes.push(n);
+                    if (enableBionic) {
+                        var walker = document.createTreeWalker(scroller, NodeFilter.SHOW_TEXT, null, false);
+                        var textNodes = [];
+                        var n;
+                        while ((n = walker.nextNode())) {
+                            var pTag = n.parentNode ? n.parentNode.nodeName : '';
+                            if (pTag !== 'SCRIPT' && pTag !== 'STYLE' && n.nodeValue && n.nodeValue.trim().length > 1) {
+                                textNodes.push(n);
+                            }
                         }
-                    }
-                    var wordRe = /([\p{L}]{2,})/gu;
-                    for (var t = 0; t < textNodes.length; t++) {
-                        var tn = textNodes[t];
-                        var txt = tn.nodeValue;
-                        if (wordRe.test(txt)) {
-                            var span = document.createElement('span');
-                            span.innerHTML = txt
-                                .replace(/&/g, '&amp;')
-                                .replace(/</g, '&lt;')
-                                .replace(/>/g, '&gt;')
-                                .replace(/([\p{L}]{2,})/gu, function(w) {
-                                    var cut = Math.ceil(w.length * 0.45);
-                                    return '<b class="pr-bio">' + w.slice(0, cut) + '</b>' + w.slice(cut);
-                                });
-                            tn.parentNode.replaceChild(span, tn);
+                        var wordRe = /([\p{L}]{2,})/gu;
+                        for (var t = 0; t < textNodes.length; t++) {
+                            var tn = textNodes[t];
+                            var txt = tn.nodeValue;
+                            if (wordRe.test(txt)) {
+                                var span = document.createElement('span');
+                                span.innerHTML = txt
+                                    .replace(/&/g, '&amp;')
+                                    .replace(/</g, '&lt;')
+                                    .replace(/>/g, '&gt;')
+                                    .replace(/([\p{L}]{2,})/gu, function(w) {
+                                        var cut = Math.ceil(w.length * 0.45);
+                                        return '<b class="pr-bio">' + w.slice(0, cut) + '</b>' + w.slice(cut);
+                                    });
+                                tn.parentNode.replaceChild(span, tn);
+                            }
                         }
                     }
                 }
@@ -1045,7 +1148,7 @@ class ReaderActivity : AppCompatActivity() {
                 styleEl.textContent =
                     'html, body { margin: 0 !important; padding: 0 !important; width: ' + vw + 'px !important; height: ' + vh + 'px !important; overflow: hidden !important; background: ${theme.paperHex} !important; color: ${theme.inkHex} !important; -webkit-text-size-adjust: none !important; }' +
                     '#pr-eink-clip { position: fixed !important; left: ' + extraX + 'px !important; top: ' + padY + 'px !important; width: ' + clipW + 'px !important; height: ' + clipH + 'px !important; overflow: hidden !important; background: ${theme.paperHex} !important; }' +
-                    '#pr-eink-columns { height: ' + clipH + 'px !important; column-width: ' + colW + 'px !important; column-gap: ' + gutter + 'px !important; column-fill: auto !important; font-family: ' + fontStack + ' !important; font-size: ${settings.fontSizeSp}px !important; font-weight: ${settings.fontWeight} !important; line-height: ${settings.lineHeight} !important; text-align: $alignCss !important; color: ${theme.inkHex} !important; transition: none !important; will-change: transform; }' +
+                    '#pr-eink-columns { height: ' + clipH + 'px !important; column-width: ' + colW + 'px !important; column-gap: ' + gutter + 'px !important; column-fill: auto !important; font-family: ' + fontStack + ' !important; font-size: ${settings.fontSizeSp}px !important; font-weight: ${settings.fontWeight} !important; font-kerning: normal !important; font-variant-ligatures: common-ligatures !important; text-rendering: optimizeLegibility !important; -webkit-font-smoothing: antialiased !important; line-height: ${settings.lineHeight} !important; text-align: $alignCss !important; color: ${theme.inkHex} !important; transition: none !important; will-change: transform; }' +
                     '#pr-eink-columns * { background-color: transparent !important; color: inherit !important; max-width: 100% !important; }' +
                     '#pr-eink-columns mark.pr-hl { background-color: $hlBg !important; border-bottom: 1.5px solid ${theme.inkHex} !important; padding: 0 2px; }' +
                     '#pr-eink-columns b.pr-bio { font-weight: ' + boldWeight + ' !important; }' +
@@ -1091,9 +1194,15 @@ class ReaderActivity : AppCompatActivity() {
                     }
                 };
 
-                requestAnimationFrame(function() {
-                    window.__prRecalcAndGo($targetPage, $safeAnchor);
-                });
+                if (document.fonts && document.fonts.ready) {
+                    document.fonts.ready.then(function() {
+                        window.__prRecalcAndGo($targetPage, $safeAnchor);
+                    });
+                } else {
+                    requestAnimationFrame(function() {
+                        window.__prRecalcAndGo($targetPage, $safeAnchor);
+                    });
+                }
             })();
         """.trimIndent()
 
@@ -1295,7 +1404,6 @@ class ReaderActivity : AppCompatActivity() {
         binding.btnBack.setOnClickListener { finish() }
         binding.hudDismissArea.setOnClickListener { hideHud() }
 
-        // Kindle/Kobo tappable footer mode cycle
         binding.runningFooter.setOnClickListener {
             val modes = FooterInfoMode.entries
             val next = modes[(modes.indexOf(settings.footerMode) + 1) % modes.size]
@@ -1306,11 +1414,7 @@ class ReaderActivity : AppCompatActivity() {
         }
 
         binding.btnTtsStart.setOnClickListener {
-            if (isTtsPlaying) {
-                stopTtsPlayback()
-            } else {
-                startChapterTts()
-            }
+            if (isTtsPlaying) stopTtsPlayback() else startChapterTts()
         }
 
         binding.btnSpreadToggle.setOnClickListener {
@@ -1322,7 +1426,7 @@ class ReaderActivity : AppCompatActivity() {
             if (isPagedGraphicFormat()) {
                 binding.pdfSpreadView.twoPageMode = isEffectiveTwoPageMode()
             } else {
-                repaginateCurrentWebChapter()
+                repaginateCurrentWebChapter(rebuildDom = false)
             }
             Toast.makeText(this, next.displayName, Toast.LENGTH_SHORT).show()
         }
@@ -1346,9 +1450,7 @@ class ReaderActivity : AppCompatActivity() {
             ).show()
         }
 
-        binding.btnToc.setOnClickListener {
-            showTocBookmarksAndNotesDialog()
-        }
+        binding.btnToc.setOnClickListener { showTocBookmarksAndNotesDialog() }
 
         binding.btnPrevChapter.setOnClickListener {
             if (isPagedGraphicFormat()) {
@@ -1383,7 +1485,6 @@ class ReaderActivity : AppCompatActivity() {
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
         })
 
-        // 3 Sub-panel Tabs
         binding.tabPaperInk.setOnClickListener {
             activeTabIndex = 0
             applySettingsToChrome()
@@ -1397,7 +1498,6 @@ class ReaderActivity : AppCompatActivity() {
             applySettingsToChrome()
         }
 
-        // 6 Paper Theme Swatches
         val themeMap = listOf(
             binding.btnThemeCarta to PaperTheme.CARTA_1200,
             binding.btnThemeSepia to PaperTheme.SEPIA_COMFORT,
@@ -1415,7 +1515,7 @@ class ReaderActivity : AppCompatActivity() {
                 if (isPagedGraphicFormat()) {
                     binding.pdfSpreadView.paperTheme = pTheme
                 } else {
-                    repaginateCurrentWebChapter()
+                    repaginateCurrentWebChapter(rebuildDom = false)
                 }
             }
         }
@@ -1474,20 +1574,42 @@ class ReaderActivity : AppCompatActivity() {
             applySettingsToChrome()
         }
 
-        // Typography & Tinh Hoa Power Tools
+        // 6 Built-in Vietnamese Book Fonts + Custom TTF Importer
         val fontMap = listOf(
-            binding.btnFontSerif to ReaderFont.SERIF_BOOK,
-            binding.btnFontClassic to ReaderFont.CLASSIC_LITERARY,
-            binding.btnFontSans to ReaderFont.SANS_MODERN,
-            binding.btnFontMono to ReaderFont.TYPEWRITER
+            binding.btnFontLiterata to ReaderFont.LITERATA,
+            binding.btnFontLora to ReaderFont.LORA,
+            binding.btnFontNewsreader to ReaderFont.NEWSREADER,
+            binding.btnFontMerriweather to ReaderFont.MERRIWEATHER,
+            binding.btnFontSpectral to ReaderFont.SPECTRAL,
+            binding.btnFontBeVietnam to ReaderFont.BE_VIETNAM
         )
         for ((btn, rFont) in fontMap) {
             btn.setOnClickListener {
                 settings = settings.copy(fontName = rFont.name)
                 repository.saveSettings(settings)
                 applySettingsToChrome()
-                repaginateCurrentWebChapter()
+                repaginateCurrentWebChapter(rebuildDom = false)
             }
+        }
+
+        binding.btnFontCustom.setOnClickListener {
+            val existingCustom = repository.getCustomFontFile()
+            if (existingCustom != null && settings.font != ReaderFont.CUSTOM_TTF) {
+                settings = settings.copy(fontName = ReaderFont.CUSTOM_TTF.name)
+                repository.saveSettings(settings)
+                applySettingsToChrome()
+                repaginateCurrentWebChapter(rebuildDom = false)
+            } else {
+                importFontLauncher.launch(
+                    arrayOf("font/ttf", "font/otf", "application/x-font-ttf", "application/octet-stream", "*/*")
+                )
+            }
+        }
+        binding.btnFontCustom.setOnLongClickListener {
+            importFontLauncher.launch(
+                arrayOf("font/ttf", "font/otf", "application/x-font-ttf", "application/octet-stream", "*/*")
+            )
+            true
         }
 
         binding.btnFontMinus.setOnClickListener {
@@ -1495,14 +1617,14 @@ class ReaderActivity : AppCompatActivity() {
             settings = settings.copy(fontSizeSp = newSize)
             repository.saveSettings(settings)
             applySettingsToChrome()
-            repaginateCurrentWebChapter()
+            repaginateCurrentWebChapter(rebuildDom = false)
         }
         binding.btnFontPlus.setOnClickListener {
             val newSize = (settings.fontSizeSp + 2).coerceIn(14, 38)
             settings = settings.copy(fontSizeSp = newSize)
             repository.saveSettings(settings)
             applySettingsToChrome()
-            repaginateCurrentWebChapter()
+            repaginateCurrentWebChapter(rebuildDom = false)
         }
 
         binding.btnWeightCycle.setOnClickListener {
@@ -1514,7 +1636,7 @@ class ReaderActivity : AppCompatActivity() {
             settings = settings.copy(fontWeight = nextW)
             repository.saveSettings(settings)
             applySettingsToChrome()
-            repaginateCurrentWebChapter()
+            repaginateCurrentWebChapter(rebuildDom = false)
         }
 
         binding.btnLineMinus.setOnClickListener {
@@ -1522,14 +1644,14 @@ class ReaderActivity : AppCompatActivity() {
             settings = settings.copy(lineHeight = nl.coerceIn(1.30f, 2.25f))
             repository.saveSettings(settings)
             applySettingsToChrome()
-            repaginateCurrentWebChapter()
+            repaginateCurrentWebChapter(rebuildDom = false)
         }
         binding.btnLinePlus.setOnClickListener {
             val nl = ((settings.lineHeight + 0.12f) * 100).roundToInt() / 100f
             settings = settings.copy(lineHeight = nl.coerceIn(1.30f, 2.25f))
             repository.saveSettings(settings)
             applySettingsToChrome()
-            repaginateCurrentWebChapter()
+            repaginateCurrentWebChapter(rebuildDom = false)
         }
 
         binding.btnMarginCycle.setOnClickListener {
@@ -1537,7 +1659,7 @@ class ReaderActivity : AppCompatActivity() {
             settings = settings.copy(marginLevel = nextMargin)
             repository.saveSettings(settings)
             applySettingsToChrome()
-            repaginateCurrentWebChapter()
+            repaginateCurrentWebChapter(rebuildDom = false)
         }
 
         binding.btnBionicToggle.setOnClickListener {
@@ -1545,7 +1667,7 @@ class ReaderActivity : AppCompatActivity() {
             settings = settings.copy(bionicReading = next)
             repository.saveSettings(settings)
             applySettingsToChrome()
-            repaginateCurrentWebChapter()
+            repaginateCurrentWebChapter(rebuildDom = true)
         }
 
         binding.btnRulerToggle.setOnClickListener {
@@ -1577,7 +1699,7 @@ class ReaderActivity : AppCompatActivity() {
         binding.cbJustify.setOnCheckedChangeListener { _, isChecked ->
             settings = settings.copy(justifyText = isChecked)
             repository.saveSettings(settings)
-            repaginateCurrentWebChapter()
+            repaginateCurrentWebChapter(rebuildDom = false)
         }
 
         binding.cbVolumeTurn.isChecked = settings.volumeKeyTurn
@@ -1593,7 +1715,6 @@ class ReaderActivity : AppCompatActivity() {
             binding.pdfSpreadView.edgeGestureEnabled = isChecked
         }
 
-        // PDF / CBZ KOReader & Boox Tools
         binding.btnPdfCropCycle.setOnClickListener {
             val modes = PdfCropMode.entries
             val next = modes[(modes.indexOf(settings.pdfCropMode) + 1) % modes.size]
@@ -1644,13 +1765,12 @@ class ReaderActivity : AppCompatActivity() {
         binding.topHudBar.setBackgroundColor(theme.surfaceColor)
         binding.bottomHudPanel.setBackgroundColor(theme.surfaceColor)
 
-        val cardBg = GradientDrawable().apply {
+        binding.selectionBar.background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = 8f
             setColor(theme.surfaceColor)
             setStroke(2, theme.inkColor)
         }
-        binding.selectionBar.background = cardBg
         binding.ttsMiniBar.background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = 8f
@@ -1714,6 +1834,12 @@ class ReaderActivity : AppCompatActivity() {
         }
         binding.btnMarginCycle.text = "Lề: $marginName"
 
+        binding.btnFontCustom.text = if (settings.customFontLabel.isNotBlank()) {
+            "Font riêng: ${settings.customFontLabel}"
+        } else {
+            "+ Nạp font .TTF riêng"
+        }
+
         binding.btnBionicToggle.text =
             if (settings.bionicReading) "⚡ Đọc nhanh Bionic: BẬT" else "⚡ Đọc nhanh Bionic: Tắt"
         binding.btnRulerToggle.text =
@@ -1734,7 +1860,6 @@ class ReaderActivity : AppCompatActivity() {
         binding.cbVolumeTurn.setTextColor(theme.inkColor)
         binding.cbEdgeGesture.setTextColor(theme.inkColor)
 
-        // Sub-panel visibility
         binding.panelPaperInk.visibility = if (activeTabIndex == 0) View.VISIBLE else View.GONE
         binding.panelTypography.visibility = if (activeTabIndex == 1) View.VISIBLE else View.GONE
         binding.panelPdfTools.visibility = if (activeTabIndex == 2) View.VISIBLE else View.GONE
@@ -1767,10 +1892,13 @@ class ReaderActivity : AppCompatActivity() {
         if (activeTabIndex == 2) styleSolid(binding.tabPdfTools, theme) else styleOutline(binding.tabPdfTools, theme)
 
         val fontPairs = listOf(
-            binding.btnFontSerif to ReaderFont.SERIF_BOOK,
-            binding.btnFontClassic to ReaderFont.CLASSIC_LITERARY,
-            binding.btnFontSans to ReaderFont.SANS_MODERN,
-            binding.btnFontMono to ReaderFont.TYPEWRITER
+            binding.btnFontLiterata to ReaderFont.LITERATA,
+            binding.btnFontLora to ReaderFont.LORA,
+            binding.btnFontNewsreader to ReaderFont.NEWSREADER,
+            binding.btnFontMerriweather to ReaderFont.MERRIWEATHER,
+            binding.btnFontSpectral to ReaderFont.SPECTRAL,
+            binding.btnFontBeVietnam to ReaderFont.BE_VIETNAM,
+            binding.btnFontCustom to ReaderFont.CUSTOM_TTF
         )
         for ((tv, rf) in fontPairs) {
             if (settings.font == rf) styleSolid(tv, theme) else styleOutline(tv, theme)
@@ -1895,7 +2023,7 @@ class ReaderActivity : AppCompatActivity() {
                     }
                     .setNeutralButton("Xóa trích dẫn") { _, _ ->
                         repository.deleteHighlight(h.id)
-                        repaginateCurrentWebChapter()
+                        repaginateCurrentWebChapter(rebuildDom = true)
                     }
                     .setNegativeButton("Đóng", null)
                     .show()

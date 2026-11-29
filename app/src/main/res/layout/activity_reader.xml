@@ -687,63 +687,109 @@
                 android:orientation="vertical"
                 android:visibility="gone">
 
-                <LinearLayout
+                <HorizontalScrollView
                     android:id="@+id/rowFonts"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:orientation="horizontal">
+                    android:scrollbars="none">
 
-                    <TextView
-                        android:id="@+id/btnFontSerif"
-                        android:layout_width="0dp"
-                        android:layout_height="34dp"
-                        android:layout_marginEnd="6dp"
-                        android:layout_weight="1"
-                        android:background="@drawable/bg_eink_outline_button"
-                        android:fontFamily="serif"
-                        android:gravity="center"
-                        android:text="Sách In"
-                        android:textColor="#1A1A18"
-                        android:textSize="12sp" />
+                    <LinearLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:paddingBottom="2dp">
 
-                    <TextView
-                        android:id="@+id/btnFontClassic"
-                        android:layout_width="0dp"
-                        android:layout_height="34dp"
-                        android:layout_marginEnd="6dp"
-                        android:layout_weight="1"
-                        android:background="@drawable/bg_eink_outline_button"
-                        android:fontFamily="serif"
-                        android:gravity="center"
-                        android:text="Cổ Điển"
-                        android:textColor="#1A1A18"
-                        android:textSize="12sp" />
+                        <TextView
+                            android:id="@+id/btnFontLiterata"
+                            android:layout_width="wrap_content"
+                            android:layout_height="36dp"
+                            android:layout_marginEnd="7dp"
+                            android:background="@drawable/bg_eink_outline_button"
+                            android:gravity="center"
+                            android:paddingStart="14dp"
+                            android:paddingEnd="14dp"
+                            android:text="Literata (Sách Điện Tử)"
+                            android:textColor="#1A1A18"
+                            android:textSize="12.5sp" />
 
-                    <TextView
-                        android:id="@+id/btnFontSans"
-                        android:layout_width="0dp"
-                        android:layout_height="34dp"
-                        android:layout_marginEnd="6dp"
-                        android:layout_weight="1"
-                        android:background="@drawable/bg_eink_outline_button"
-                        android:fontFamily="sans-serif"
-                        android:gravity="center"
-                        android:text="Không Chân"
-                        android:textColor="#1A1A18"
-                        android:textSize="12sp" />
+                        <TextView
+                            android:id="@+id/btnFontLora"
+                            android:layout_width="wrap_content"
+                            android:layout_height="36dp"
+                            android:layout_marginEnd="7dp"
+                            android:background="@drawable/bg_eink_outline_button"
+                            android:gravity="center"
+                            android:paddingStart="14dp"
+                            android:paddingEnd="14dp"
+                            android:text="Lora (Văn Học Nhã Nam)"
+                            android:textColor="#1A1A18"
+                            android:textSize="12.5sp" />
 
-                    <TextView
-                        android:id="@+id/btnFontMono"
-                        android:layout_width="0dp"
-                        android:layout_height="34dp"
-                        android:layout_weight="1"
-                        android:background="@drawable/bg_eink_outline_button"
-                        android:fontFamily="monospace"
-                        android:gravity="center"
-                        android:text="Đánh Chữ"
-                        android:textColor="#1A1A18"
-                        android:textSize="12sp" />
-                </LinearLayout>
+                        <TextView
+                            android:id="@+id/btnFontNewsreader"
+                            android:layout_width="wrap_content"
+                            android:layout_height="36dp"
+                            android:layout_marginEnd="7dp"
+                            android:background="@drawable/bg_eink_outline_button"
+                            android:gravity="center"
+                            android:paddingStart="14dp"
+                            android:paddingEnd="14dp"
+                            android:text="Newsreader (Tiểu Thuyết)"
+                            android:textColor="#1A1A18"
+                            android:textSize="12.5sp" />
+
+                        <TextView
+                            android:id="@+id/btnFontMerriweather"
+                            android:layout_width="wrap_content"
+                            android:layout_height="36dp"
+                            android:layout_marginEnd="7dp"
+                            android:background="@drawable/bg_eink_outline_button"
+                            android:gravity="center"
+                            android:paddingStart="14dp"
+                            android:paddingEnd="14dp"
+                            android:text="Merriweather (Mực Đậm)"
+                            android:textColor="#1A1A18"
+                            android:textSize="12.5sp" />
+
+                        <TextView
+                            android:id="@+id/btnFontSpectral"
+                            android:layout_width="wrap_content"
+                            android:layout_height="36dp"
+                            android:layout_marginEnd="7dp"
+                            android:background="@drawable/bg_eink_outline_button"
+                            android:gravity="center"
+                            android:paddingStart="14dp"
+                            android:paddingEnd="14dp"
+                            android:text="Spectral (Cổ Điển Pháp)"
+                            android:textColor="#1A1A18"
+                            android:textSize="12.5sp" />
+
+                        <TextView
+                            android:id="@+id/btnFontBeVietnam"
+                            android:layout_width="wrap_content"
+                            android:layout_height="36dp"
+                            android:layout_marginEnd="7dp"
+                            android:background="@drawable/bg_eink_outline_button"
+                            android:gravity="center"
+                            android:paddingStart="14dp"
+                            android:paddingEnd="14dp"
+                            android:text="Be Vietnam Pro"
+                            android:textColor="#1A1A18"
+                            android:textSize="12.5sp" />
+
+                        <TextView
+                            android:id="@+id/btnFontCustom"
+                            android:layout_width="wrap_content"
+                            android:layout_height="36dp"
+                            android:background="@drawable/bg_eink_outline_button"
+                            android:gravity="center"
+                            android:paddingStart="14dp"
+                            android:paddingEnd="14dp"
+                            android:text="+ Nạp font .TTF riêng"
+                            android:textColor="#1A1A18"
+                            android:textSize="12.5sp" />
+                    </LinearLayout>
+                </HorizontalScrollView>
 
                 <LinearLayout
                     android:id="@+id/rowSizeAndSpacing"

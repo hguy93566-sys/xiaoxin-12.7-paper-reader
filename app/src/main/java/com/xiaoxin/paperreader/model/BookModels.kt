@@ -158,15 +158,58 @@ enum class EinkRefreshMode(val pagesPerFlash: Int, val displayName: String) {
     }
 }
 
-enum class ReaderFont(val displayName: String, val cssFamily: String) {
-    SERIF_BOOK("Chữ Sách In (Serif)", "Georgia, 'Noto Serif', 'Droid Serif', serif"),
-    CLASSIC_LITERARY("Cổ Điển (Palatino)", "'Palatino Linotype', 'Book Antiqua', 'Noto Serif', serif"),
-    SANS_MODERN("Không Chân (Hiện Đại)", "'Roboto', 'Noto Sans', sans-serif"),
-    TYPEWRITER("Máy Đánh Chữ (Mono)", "'Courier New', 'Droid Sans Mono', monospace");
+enum class ReaderFont(
+    val shortLabel: String,
+    val displayName: String,
+    val cssFamily: String,
+    val assetFileName: String?
+) {
+    LITERATA(
+        shortLabel = "Literata",
+        displayName = "Literata (Chuẩn Sách Điện Tử)",
+        cssFamily = "'PR_Literata', Georgia, serif",
+        assetFileName = "Literata.ttf"
+    ),
+    LORA(
+        shortLabel = "Lora",
+        displayName = "Lora (Văn Học Nhã Nam)",
+        cssFamily = "'PR_Lora', Georgia, serif",
+        assetFileName = "Lora.ttf"
+    ),
+    NEWSREADER(
+        shortLabel = "Newsreader",
+        displayName = "Newsreader (Tiểu Thuyết Báo Chí)",
+        cssFamily = "'PR_Newsreader', Georgia, serif",
+        assetFileName = "Newsreader.ttf"
+    ),
+    MERRIWEATHER(
+        shortLabel = "Merriweather",
+        displayName = "Merriweather (Mực Đậm E-Ink)",
+        cssFamily = "'PR_Merriweather', Georgia, serif",
+        assetFileName = "Merriweather.ttf"
+    ),
+    SPECTRAL(
+        shortLabel = "Spectral",
+        displayName = "Spectral (Sách Cổ Điển Pháp)",
+        cssFamily = "'PR_Spectral', Georgia, serif",
+        assetFileName = "Spectral.ttf"
+    ),
+    BE_VIETNAM(
+        shortLabel = "Be Vietnam",
+        displayName = "Be Vietnam Pro (Không Chân Việt)",
+        cssFamily = "'PR_BeVietnam', sans-serif",
+        assetFileName = "BeVietnamPro.ttf"
+    ),
+    CUSTOM_TTF(
+        shortLabel = "Font Riêng",
+        displayName = "Font .TTF/.OTF Cá Nhân",
+        cssFamily = "'PR_CustomFont', 'PR_Literata', serif",
+        assetFileName = null
+    );
 
     companion object {
         fun fromName(name: String?): ReaderFont =
-            entries.firstOrNull { it.name == name } ?: SERIF_BOOK
+            entries.firstOrNull { it.name == name } ?: LITERATA
     }
 }
 
@@ -194,14 +237,15 @@ enum class FooterInfoMode(val displayName: String) {
 
 data class ReaderSettings(
     val themeName: String = PaperTheme.CARTA_1200.name,
-    val fontName: String = ReaderFont.SERIF_BOOK.name,
+    val fontName: String = ReaderFont.LITERATA.name,
+    val customFontLabel: String = "",
     val fontSizeSp: Int = 20,
-    val fontWeight: Int = 400, // 400=Thường, 500=Đậm vừa, 600=Đậm rõ (Kindle Bold)
+    val fontWeight: Int = 400, // 400=Thường, 500=Đậm vừa, 600=Đậm rõ
     val lineHeight: Float = 1.72f,
-    val marginLevel: Int = 2, // 1=Hẹp, 2=Vừa, 3=Rộng
-    val grainIntensity: Int = 45, // 0..100
-    val warmLightIntensity: Int = 14, // 0..80
-    val screenBrightness: Int = -1, // -1=System, else 5..100
+    val marginLevel: Int = 2,
+    val grainIntensity: Int = 45,
+    val warmLightIntensity: Int = 14,
+    val screenBrightness: Int = -1,
     val spreadModeName: String = SpreadMode.AUTO_12_7.name,
     val einkRefreshName: String = EinkRefreshMode.EVERY_5_PAGES.name,
     val volumeKeyTurn: Boolean = true,
@@ -210,9 +254,9 @@ data class ReaderSettings(
     val readingRuler: Boolean = false,
     val rulerYRatio: Float = 0.42f,
     val edgeGestureEnabled: Boolean = true,
-    val autoTurnSeconds: Int = 0, // 0=Off, 15, 25, 40, 60
+    val autoTurnSeconds: Int = 0,
     val pdfCropModeName: String = PdfCropMode.NONE.name,
-    val pdfContrastBoost: Float = 1.12f, // 1.0..1.8 (Boox NeoReader Ink Boost)
+    val pdfContrastBoost: Float = 1.12f,
     val mangaRtl: Boolean = false,
     val footerModeName: String = FooterInfoMode.PAGE_AND_CHAPTER.name,
     val ttsSpeed: Float = 1.0f

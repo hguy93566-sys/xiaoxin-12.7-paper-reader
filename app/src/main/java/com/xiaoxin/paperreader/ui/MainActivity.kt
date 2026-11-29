@@ -2,7 +2,6 @@ package com.xiaoxin.paperreader.ui
 
 import android.content.Intent
 import android.content.res.Configuration
-import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -21,12 +20,12 @@ import com.xiaoxin.paperreader.databinding.ActivityMainBinding
 import com.xiaoxin.paperreader.model.BookFormat
 import com.xiaoxin.paperreader.model.BookItem
 import com.xiaoxin.paperreader.model.PaperTheme
+import com.xiaoxin.paperreader.storage.BookMemoryCache
 import com.xiaoxin.paperreader.storage.LibraryRepository
 import com.xiaoxin.paperreader.storage.StarterBooks
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 
 class MainActivity : AppCompatActivity() {
 
@@ -51,6 +50,13 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+
+        // Apply Literata Vietnamese serif to Bookshelf headers & pre-warm WebView engine in idle time
+        val literata = BookMemoryCache.getAssetTypeface(this, "fonts/Literata.ttf")
+        binding.tvAppHeaderTitle.typeface = literata
+        binding.tvAppHeaderSubtitle.typeface = literata
+        binding.tvContinueTitle.typeface = literata
+        BookMemoryCache.prewarmWebViewEngine(this)
 
         repository = LibraryRepository(this)
         setupGrid()
@@ -78,7 +84,11 @@ class MainActivity : AppCompatActivity() {
             onBookClick = { book -> openBook(book) },
             onBookLongClick = { book -> showBookOptionsDialog(book) }
         )
-        binding.rvBooks.layoutManager = GridLayoutManager(this, computeIdealColumns())
+        binding.rvBooks.layoutManager = GridLayoutManager(this, computeIdealColumns()).apply {
+            initialPrefetchItemCount = 10
+        }
+        binding.rvBooks.setHasFixedSize(true)
+        binding.rvBooks.setItemViewCacheSize(16)
         binding.rvBooks.adapter = adapter
     }
 
@@ -111,13 +121,8 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        binding.btnReadingStats.setOnClickListener {
-            showReadingStatsDialog()
-        }
-
-        binding.btnClassicVault.setOnClickListener {
-            showClassicVaultDialog()
-        }
+        binding.btnReadingStats.setOnClickListener { showReadingStatsDialog() }
+        binding.btnClassicVault.setOnClickListener { showClassicVaultDialog() }
 
         binding.btnQuickTheme.setOnClickListener {
             val settings = repository.getSettings()
@@ -173,6 +178,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.rootContainer.setBackgroundColor(theme.paperColor)
+        binding.tvAppHeaderTitle.text = "GIẤY MỰC 12.7  •  TINH HOA v2.5"
         binding.tvAppHeaderTitle.setTextColor(theme.inkColor)
         binding.tvAppHeaderSubtitle.setTextColor(theme.mutedColor)
         binding.dividerTop.setBackgroundColor(theme.inkColor)
@@ -227,17 +233,27 @@ class MainActivity : AppCompatActivity() {
         binding.progressContinue.progress = recent.progressPercent.coerceIn(2, 100)
         styleOutlineButton(binding.btnContinueNow, theme)
 
-        val coverFile = recent.coverImagePath?.let { File(it) }?.takeIf { it.exists() }
-        if (coverFile != null) {
-            val bmp = runCatching { BitmapFactory.decodeFile(coverFile.absolutePath) }.getOrNull()
-            if (bmp != null) {
-                binding.imgContinueCover.setImageBitmap(bmp)
+        val coverPath = recent.coverImagePath
+        if (!coverPath.isNullOrBlank()) {
+            val cached = BookMemoryCache.getCover(coverPath)
+            if (cached != null && !cached.isRecycled) {
+                binding.imgContinueCover.setImageBitmap(cached)
                 binding.imgContinueCover.visibility = View.VISIBLE
                 binding.tvContinueFormat.visibility = View.GONE
             } else {
                 binding.imgContinueCover.visibility = View.GONE
                 binding.tvContinueFormat.visibility = View.VISIBLE
                 binding.tvContinueFormat.text = recent.format.name
+                lifecycleScope.launch {
+                    val bmp = withContext(Dispatchers.IO) {
+                        BookMemoryCache.decodeAndCacheCover(coverPath)
+                    }
+                    if (bmp != null) {
+                        binding.imgContinueCover.setImageBitmap(bmp)
+                        binding.imgContinueCover.visibility = View.VISIBLE
+                        binding.tvContinueFormat.visibility = View.GONE
+                    }
+                }
             }
         } else {
             binding.imgContinueCover.visibility = View.GONE
@@ -322,7 +338,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun importAndOpenUri(uri: Uri, autoOpen: Boolean) {
-        Toast.makeText(this, "Đang nạp sách vào tủ giấy...", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "Đang nạp sách tốc độ cao...", Toast.LENGTH_SHORT).show()
         lifecycleScope.launch {
             val imported = withContext(Dispatchers.IO) {
                 runCatching { repository.importFromUri(uri) }.getOrNull()

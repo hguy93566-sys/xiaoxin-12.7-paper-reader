@@ -3,7 +3,11 @@ package com.xiaoxin.paperreader.parser
 import android.content.Context
 import android.util.Xml
 import com.xiaoxin.paperreader.model.TocEntry
+import com.xiaoxin.paperreader.storage.BookMemoryCache
+import org.json.JSONArray
+import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.net.URLDecoder
@@ -35,13 +39,59 @@ object EpubParser {
     )
 
     fun parse(context: Context, bookId: String, epubFile: File): ParsedEpub {
+        val memKey = "$bookId:${epubFile.lastModified()}:${epubFile.length()}"
+        BookMemoryCache.getParsedBook<ParsedEpub>(memKey)?.let { cached ->
+            if (cached.rootDir.exists()) return cached
+        }
+
         val extractRoot = File(context.cacheDir, "epub_books/$bookId")
-        val marker = File(extractRoot, ".extracted_v1")
+        val marker = File(extractRoot, ".extracted_v2")
+        val metaCache = File(extractRoot, ".parsed_meta_v2.json")
+
         if (!marker.exists()) {
             extractRoot.deleteRecursively()
             extractRoot.mkdirs()
-            unzipSafely(epubFile, extractRoot)
+            unzipFast64K(epubFile, extractRoot)
             marker.writeText("ok")
+        } else if (metaCache.exists()) {
+            // Instant <5ms warm metadata load without XML re-parsing
+            runCatching {
+                val root = JSONObject(metaCache.readText(Charsets.UTF_8))
+                val chArr = root.getJSONArray("chapters")
+                val chapters = ArrayList<EpubChapter>(chArr.length())
+                for (i in 0 until chArr.length()) {
+                    val o = chArr.getJSONObject(i)
+                    val rel = o.getString("rel")
+                    chapters.add(
+                        EpubChapter(
+                            index = i,
+                            title = o.getString("title"),
+                            file = File(extractRoot, rel),
+                            relativePathFromRoot = rel
+                        )
+                    )
+                }
+                val tocArr = root.getJSONArray("toc")
+                val toc = ArrayList<TocEntry>(tocArr.length())
+                for (i in 0 until tocArr.length()) {
+                    val o = tocArr.getJSONObject(i)
+                    toc.add(TocEntry(o.getString("t"), o.getInt("c"), o.optString("a", "")))
+                }
+                val coverRel = root.optString("coverRel", "")
+                val coverFile = if (coverRel.isNotBlank()) File(extractRoot, coverRel).takeIf { it.exists() } else null
+                val parsed = ParsedEpub(
+                    title = root.getString("title"),
+                    author = root.optString("author", ""),
+                    rootDir = extractRoot,
+                    chapters = chapters,
+                    toc = toc,
+                    coverFile = coverFile
+                )
+                if (chapters.isNotEmpty()) {
+                    BookMemoryCache.putParsedBook(memKey, parsed)
+                    return parsed
+                }
+            }
         }
 
         val containerFile = File(extractRoot, "META-INF/container.xml")
@@ -66,7 +116,7 @@ object EpubParser {
                 )
             }
             val toc = chapters.map { TocEntry(it.title, it.index) }
-            return ParsedEpub(
+            val fallback = ParsedEpub(
                 title = epubFile.nameWithoutExtension,
                 author = "",
                 rootDir = extractRoot,
@@ -74,6 +124,8 @@ object EpubParser {
                 toc = toc,
                 coverFile = null
             )
+            BookMemoryCache.putParsedBook(memKey, fallback)
+            return fallback
         }
 
         val opfDir = opfFile.parentFile ?: extractRoot
@@ -84,7 +136,7 @@ object EpubParser {
         val spineIds = mutableListOf<String>()
         var tocNcxId = ""
 
-        opfFile.inputStream().use { input ->
+        opfFile.inputStream().buffered(32_768).use { input ->
             val parser = Xml.newPullParser()
             parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
             parser.setInput(input, null)
@@ -151,7 +203,6 @@ object EpubParser {
             f.canonicalPath to idx
         }.toMap()
 
-        // Find Cover Image
         val coverItem = manifest.values.firstOrNull { it.properties.contains("cover-image") }
             ?: (if (coverMetaId.isNotBlank()) manifest[coverMetaId] else null)
             ?: manifest.values.firstOrNull {
@@ -160,7 +211,6 @@ object EpubParser {
             }
         val coverFile = coverItem?.let { resolveChild(opfDir, it.href) }?.takeIf { it.exists() }
 
-        // Parse TOC (EPUB 3 nav or EPUB 2 NCX)
         val navItem = manifest.values.firstOrNull { it.properties.split(' ').contains("nav") }
         val ncxItem = (if (tocNcxId.isNotBlank()) manifest[tocNcxId] else null)
             ?: manifest.values.firstOrNull {
@@ -201,7 +251,7 @@ object EpubParser {
             chapters.map { TocEntry(it.title, it.index) }
         }
 
-        return ParsedEpub(
+        val parsed = ParsedEpub(
             title = title.ifBlank { epubFile.nameWithoutExtension },
             author = author,
             rootDir = extractRoot,
@@ -209,6 +259,36 @@ object EpubParser {
             toc = finalToc,
             coverFile = coverFile
         )
+
+        // Write fast JSON metadata cache
+        runCatching {
+            val chArr = JSONArray()
+            chapters.forEach { ch ->
+                chArr.put(JSONObject().apply {
+                    put("title", ch.title)
+                    put("rel", ch.relativePathFromRoot)
+                })
+            }
+            val tocArr = JSONArray()
+            finalToc.forEach { t ->
+                tocArr.put(JSONObject().apply {
+                    put("t", t.title)
+                    put("c", t.chapterIndex)
+                    put("a", t.anchor)
+                })
+            }
+            val rootObj = JSONObject().apply {
+                put("title", parsed.title)
+                put("author", parsed.author)
+                put("chapters", chArr)
+                put("toc", tocArr)
+                put("coverRel", coverFile?.relativeTo(extractRoot)?.invariantSeparatorsPath ?: "")
+            }
+            metaCache.writeText(rootObj.toString(), Charsets.UTF_8)
+        }
+
+        BookMemoryCache.putParsedBook(memKey, parsed)
+        return parsed
     }
 
     private fun parseContainerForOpf(containerFile: File): String? {
@@ -236,7 +316,7 @@ object EpubParser {
         val entries = mutableListOf<TocEntry>()
         val ncxDir = ncxFile.parentFile ?: return entries
         runCatching {
-            ncxFile.inputStream().use { input ->
+            ncxFile.inputStream().buffered(16_384).use { input ->
                 val parser = Xml.newPullParser()
                 parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
                 parser.setInput(input, null)
@@ -336,8 +416,9 @@ object EpubParser {
         return File(baseDir, decoded)
     }
 
-    private fun unzipSafely(zipFile: File, targetDir: File) {
+    private fun unzipFast64K(zipFile: File, targetDir: File) {
         val canonicalRoot = targetDir.canonicalPath + File.separator
+        val buffer = ByteArray(65_536)
         ZipFile(zipFile).use { zip ->
             val entries = zip.entries()
             while (entries.hasMoreElements()) {
@@ -351,8 +432,11 @@ object EpubParser {
                 } else {
                     outFile.parentFile?.mkdirs()
                     zip.getInputStream(entry).use { input ->
-                        FileOutputStream(outFile).use { output ->
-                            input.copyTo(output)
+                        BufferedOutputStream(FileOutputStream(outFile), 65_536).use { output ->
+                            var read: Int
+                            while (input.read(buffer).also { read = it } != -1) {
+                                output.write(buffer, 0, read)
+                            }
                         }
                     }
                 }

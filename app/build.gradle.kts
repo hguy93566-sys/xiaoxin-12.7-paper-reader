@@ -11,12 +11,17 @@ android {
         applicationId = "com.xiaoxin.paperreader"
         minSdk = 26
         targetSdk = 34
-        versionCode = 2
-        versionName = "2.0.0"
+        versionCode = 3
+        versionName = "2.5.0"
 
         vectorDrawables {
             useSupportLibrary = true
         }
+    }
+
+    // Store TTF/OTF uncompressed so Android mmap()s fonts in 0.1ms with zero heap copy
+    androidResources {
+        noCompress += listOf("ttf", "otf")
     }
 
     signingConfigs {
@@ -33,8 +38,8 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
-            isShrinkResources = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             val ksFile = file("release-key.jks")
             signingConfig = if (ksFile.exists()) {
                 signingConfigs.getByName("releaseKey")

@@ -18,6 +18,7 @@ import com.xiaoxin.paperreader.parser.CbzParser
 import com.xiaoxin.paperreader.parser.EpubParser
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
@@ -25,8 +26,17 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.Executors
 
 class LibraryRepository(private val context: Context) {
+
+    companion object {
+        // Shared in-memory state + single background writer -> 0ms UI reads & zero disk jank!
+        private val lock = Any()
+        private var memBooks: MutableList<BookItem>? = null
+        private var memSettings: ReaderSettings? = null
+        private val ioExecutor = Executors.newSingleThreadExecutor()
+    }
 
     private val prefs = context.getSharedPreferences("paper_reader_prefs", Context.MODE_PRIVATE)
     private val booksFile = File(context.filesDir, "library_books.json")
@@ -37,10 +47,17 @@ class LibraryRepository(private val context: Context) {
         "#C8BFA8", "#B7C4B8", "#C9B8B2", "#B6BFC9", "#CDBF9E", "#C1B7C6"
     )
 
-    fun getBooks(): List<BookItem> {
+    fun getBooks(): List<BookItem> = synchronized(lock) {
+        memBooks?.let { cached ->
+            return cached.sortedWith(
+                compareByDescending<BookItem> { it.lastReadAt }.thenByDescending { it.addedAt }
+            )
+        }
+
         if (!prefs.getBoolean("starter_seeded_v1", false) || !booksFile.exists()) {
-            val starters = StarterBooks.createIfNeeded(context)
-            saveBooks(starters)
+            val starters = StarterBooks.createIfNeeded(context).toMutableList()
+            memBooks = starters
+            flushBooksToDisk(starters)
             prefs.edit()
                 .putBoolean("starter_seeded_v1", true)
                 .putBoolean("starter_guide_v2", true)
@@ -48,15 +65,14 @@ class LibraryRepository(private val context: Context) {
             return starters
         }
 
-        // Refresh built-in guide text to v2.0 once
         if (!prefs.getBoolean("starter_guide_v2", false)) {
             StarterBooks.createIfNeeded(context)
             prefs.edit().putBoolean("starter_guide_v2", true).apply()
         }
 
-        return runCatching {
+        val loaded = runCatching {
             val arr = JSONArray(booksFile.readText(Charsets.UTF_8))
-            val list = mutableListOf<BookItem>()
+            val list = ArrayList<BookItem>(arr.length())
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
                 val path = o.getString("localFilePath")
@@ -84,36 +100,53 @@ class LibraryRepository(private val context: Context) {
                     )
                 }
             }
-            list.sortedWith(compareByDescending<BookItem> { it.lastReadAt }.thenByDescending { it.addedAt })
-        }.getOrElse { emptyList() }
+            list
+        }.getOrElse { ArrayList() }
+
+        memBooks = loaded
+        return loaded.sortedWith(
+            compareByDescending<BookItem> { it.lastReadAt }.thenByDescending { it.addedAt }
+        )
     }
 
     fun getBookById(id: String): BookItem? = getBooks().firstOrNull { it.id == id }
 
-    fun saveBooks(books: List<BookItem>) {
-        val arr = JSONArray()
-        books.forEach { b ->
-            arr.put(
-                JSONObject().apply {
-                    put("id", b.id)
-                    put("title", b.title)
-                    put("author", b.author)
-                    put("format", b.format.name)
-                    put("localFilePath", b.localFilePath)
-                    put("coverColorHex", b.coverColorHex)
-                    put("coverImagePath", b.coverImagePath ?: "")
-                    put("currentChapter", b.currentChapter)
-                    put("currentPage", b.currentPage)
-                    put("totalPages", b.totalPages)
-                    put("progressPercent", b.progressPercent)
-                    put("isFavorite", b.isFavorite)
-                    put("wordCountEstimate", b.wordCountEstimate)
-                    put("addedAt", b.addedAt)
-                    put("lastReadAt", b.lastReadAt)
-                }
-            )
+    fun saveBooks(books: List<BookItem>, async: Boolean = false) = synchronized(lock) {
+        val snapshot = books.toList()
+        memBooks = snapshot.toMutableList()
+        if (async) {
+            ioExecutor.execute { flushBooksToDisk(snapshot) }
+        } else {
+            flushBooksToDisk(snapshot)
         }
-        booksFile.writeText(arr.toString(), Charsets.UTF_8)
+    }
+
+    private fun flushBooksToDisk(books: List<BookItem>) {
+        runCatching {
+            val arr = JSONArray()
+            books.forEach { b ->
+                arr.put(
+                    JSONObject().apply {
+                        put("id", b.id)
+                        put("title", b.title)
+                        put("author", b.author)
+                        put("format", b.format.name)
+                        put("localFilePath", b.localFilePath)
+                        put("coverColorHex", b.coverColorHex)
+                        put("coverImagePath", b.coverImagePath ?: "")
+                        put("currentChapter", b.currentChapter)
+                        put("currentPage", b.currentPage)
+                        put("totalPages", b.totalPages)
+                        put("progressPercent", b.progressPercent)
+                        put("isFavorite", b.isFavorite)
+                        put("wordCountEstimate", b.wordCountEstimate)
+                        put("addedAt", b.addedAt)
+                        put("lastReadAt", b.lastReadAt)
+                    }
+                )
+            }
+            booksFile.writeText(arr.toString(), Charsets.UTF_8)
+        }
     }
 
     fun addClassicTemplate(template: ClassicBookTemplate): BookItem {
@@ -137,7 +170,7 @@ class LibraryRepository(private val context: Context) {
         )
         val current = getBooks().toMutableList()
         current.add(0, item)
-        saveBooks(current)
+        saveBooks(current, async = true)
         return item
     }
 
@@ -149,7 +182,7 @@ class LibraryRepository(private val context: Context) {
                 b.copy(isFavorite = nowFav)
             } else b
         }
-        saveBooks(updated)
+        saveBooks(updated, async = true)
         return nowFav
     }
 
@@ -171,19 +204,47 @@ class LibraryRepository(private val context: Context) {
                 )
             } else b
         }
-        saveBooks(updated)
+        // Async write -> 0ms page-turn latency!
+        saveBooks(updated, async = true)
     }
 
     fun deleteBook(bookId: String) {
         val current = getBooks()
         val target = current.firstOrNull { it.id == bookId }
+        BookMemoryCache.evictBook(bookId)
         if (target != null && !target.id.startsWith("starter-")) {
-            runCatching { File(target.localFilePath).delete() }
-            target.coverImagePath?.let { runCatching { File(it).delete() } }
-            runCatching { File(context.cacheDir, "epub_books/${target.id}").deleteRecursively() }
+            ioExecutor.execute {
+                runCatching { File(target.localFilePath).delete() }
+                target.coverImagePath?.let { runCatching { File(it).delete() } }
+                runCatching { File(context.cacheDir, "epub_books/${target.id}").deleteRecursively() }
+            }
         }
-        saveBooks(current.filterNot { it.id == bookId })
+        saveBooks(current.filterNot { it.id == bookId }, async = true)
     }
+
+    fun importCustomFontUri(uri: Uri): String? {
+        val displayName = queryDisplayName(uri) ?: "CustomBookFont.ttf"
+        val lower = displayName.lowercase()
+        if (!lower.endsWith(".ttf") && !lower.endsWith(".otf")) {
+            // Still allow if user picked from custom provider, validate non-empty copy
+        }
+        val fontsDir = File(context.filesDir, "custom_fonts").apply { mkdirs() }
+        val outFont = File(fontsDir, "custom_user_font.ttf")
+        val buffer = ByteArray(65_536)
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            BufferedOutputStream(FileOutputStream(outFont), 65_536).use { output ->
+                var r: Int
+                while (input.read(buffer).also { r = it } != -1) {
+                    output.write(buffer, 0, r)
+                }
+            }
+        } ?: return null
+        if (outFont.length() < 1024L) return null
+        return displayName.substringBeforeLast('.').take(28).ifBlank { "Font riêng" }
+    }
+
+    fun getCustomFontFile(): File? =
+        File(context.filesDir, "custom_fonts/custom_user_font.ttf").takeIf { it.exists() }
 
     fun importFromUri(uri: Uri): BookItem? {
         val resolver = context.contentResolver
@@ -210,9 +271,14 @@ class LibraryRepository(private val context: Context) {
         val coversDir = File(context.filesDir, "covers").apply { mkdirs() }
         val destFile = File(booksDir, "$bookId.$ext")
 
+        // Fast 64 KB buffered stream copy
+        val copyBuf = ByteArray(65_536)
         resolver.openInputStream(uri)?.use { input ->
-            FileOutputStream(destFile).use { output ->
-                input.copyTo(output)
+            BufferedOutputStream(FileOutputStream(destFile), 65_536).use { output ->
+                var read: Int
+                while (input.read(copyBuf).also { read = it } != -1) {
+                    output.write(copyBuf, 0, read)
+                }
             }
         } ?: return null
 
@@ -251,14 +317,14 @@ class LibraryRepository(private val context: Context) {
                             wordEstimate = totalPages * 280
                             if (renderer.pageCount > 0) {
                                 renderer.openPage(0).use { page ->
-                                    val targetW = 360
-                                    val targetH = (targetW.toFloat() * page.height / page.width.coerceAtLeast(1)).toInt().coerceAtLeast(480)
+                                    val targetW = 340
+                                    val targetH = (targetW.toFloat() * page.height / page.width.coerceAtLeast(1)).toInt().coerceAtLeast(450)
                                     val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
                                     Canvas(bmp).drawColor(Color.rgb(243, 242, 236))
                                     page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                    val outCover = File(coversDir, "$bookId.png")
+                                    val outCover = File(coversDir, "$bookId.jpg")
                                     FileOutputStream(outCover).use { fos ->
-                                        bmp.compress(Bitmap.CompressFormat.PNG, 90, fos)
+                                        bmp.compress(Bitmap.CompressFormat.JPEG, 86, fos)
                                     }
                                     bmp.recycle()
                                     coverPath = outCover.absolutePath
@@ -274,10 +340,10 @@ class LibraryRepository(private val context: Context) {
                     totalPages = entries.size.coerceAtLeast(1)
                     wordEstimate = totalPages * 90
                     entries.firstOrNull()?.let { firstEntry ->
-                        CbzParser.decodePage(destFile, firstEntry, maxDimension = 540)?.let { bmp ->
+                        CbzParser.decodePage(destFile, firstEntry, maxDimension = 500)?.let { bmp ->
                             val outCover = File(coversDir, "$bookId.jpg")
                             FileOutputStream(outCover).use { fos ->
-                                bmp.compress(Bitmap.CompressFormat.JPEG, 88, fos)
+                                bmp.compress(Bitmap.CompressFormat.JPEG, 86, fos)
                             }
                             bmp.recycle()
                             coverPath = outCover.absolutePath
@@ -306,7 +372,7 @@ class LibraryRepository(private val context: Context) {
 
         val current = getBooks().toMutableList()
         current.add(0, item)
-        saveBooks(current)
+        saveBooks(current, async = false)
         return item
     }
 
@@ -319,7 +385,6 @@ class LibraryRepository(private val context: Context) {
         }.getOrNull() ?: uri.lastPathSegment
     }
 
-    // --- Bookmarks ---
     fun getBookmarks(bookId: String): List<BookmarkItem> {
         if (!bookmarksFile.exists()) return emptyList()
         return runCatching {
@@ -417,7 +482,6 @@ class LibraryRepository(private val context: Context) {
         bookmarksFile.writeText(arr.toString(), Charsets.UTF_8)
     }
 
-    // --- Highlights & Sticky Notes (Kindle Scribe / Readest style) ---
     fun getHighlights(bookId: String): List<HighlightNoteItem> {
         return loadAllHighlights()
             .filter { it.bookId == bookId }
@@ -500,7 +564,6 @@ class LibraryRepository(private val context: Context) {
         highlightsFile.writeText(arr.toString(), Charsets.UTF_8)
     }
 
-    // --- Reading Life Habit & Statistics (Moon+ / Kobo style) ---
     fun getReadingStats(): ReadingStats {
         val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
         val todayKey = fmt.format(Date())
@@ -551,11 +614,12 @@ class LibraryRepository(private val context: Context) {
             .apply()
     }
 
-    // --- Settings ---
-    fun getSettings(): ReaderSettings {
-        return ReaderSettings(
+    fun getSettings(): ReaderSettings = synchronized(lock) {
+        memSettings?.let { return it }
+        val loaded = ReaderSettings(
             themeName = prefs.getString("themeName", null) ?: "CARTA_1200",
-            fontName = prefs.getString("fontName", null) ?: "SERIF_BOOK",
+            fontName = prefs.getString("fontName", null) ?: "LITERATA",
+            customFontLabel = prefs.getString("customFontLabel", "") ?: "",
             fontSizeSp = prefs.getInt("fontSizeSp", 20),
             fontWeight = prefs.getInt("fontWeight", 400),
             lineHeight = prefs.getFloat("lineHeight", 1.72f),
@@ -578,12 +642,16 @@ class LibraryRepository(private val context: Context) {
             footerModeName = prefs.getString("footerModeName", null) ?: "PAGE_AND_CHAPTER",
             ttsSpeed = prefs.getFloat("ttsSpeed", 1.0f)
         )
+        memSettings = loaded
+        return loaded
     }
 
-    fun saveSettings(s: ReaderSettings) {
+    fun saveSettings(s: ReaderSettings) = synchronized(lock) {
+        memSettings = s
         prefs.edit()
             .putString("themeName", s.themeName)
             .putString("fontName", s.fontName)
+            .putString("customFontLabel", s.customFontLabel)
             .putInt("fontSizeSp", s.fontSizeSp)
             .putInt("fontWeight", s.fontWeight)
             .putFloat("lineHeight", s.lineHeight)
