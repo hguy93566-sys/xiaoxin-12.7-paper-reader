@@ -178,7 +178,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.rootContainer.setBackgroundColor(theme.paperColor)
-        binding.tvAppHeaderTitle.text = "GIẤY MỰC 12.7  •  TINH HOA v2.5"
+        binding.tvAppHeaderTitle.text = "GIẤY MỰC 12.7  •  AUDIOBOOK AI v3.0"
         binding.tvAppHeaderTitle.setTextColor(theme.inkColor)
         binding.tvAppHeaderSubtitle.setTextColor(theme.mutedColor)
         binding.dividerTop.setBackgroundColor(theme.inkColor)

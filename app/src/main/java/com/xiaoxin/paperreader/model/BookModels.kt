@@ -259,7 +259,11 @@ data class ReaderSettings(
     val pdfContrastBoost: Float = 1.12f,
     val mangaRtl: Boolean = false,
     val footerModeName: String = FooterInfoMode.PAGE_AND_CHAPTER.name,
-    val ttsSpeed: Float = 1.0f
+    val ttsSpeed: Float = 1.0f,
+    val ttsPitch: Float = 1.0f,
+    val ttsVoiceMode: String = "CLOUD_VI", // "CLOUD_VI" or specific Android Voice.name
+    val ambientSoundName: String = "OFF",
+    val ambientVolume: Int = 28
 ) {
     val theme: PaperTheme get() = PaperTheme.fromName(themeName)
     val font: ReaderFont get() = ReaderFont.fromName(fontName)

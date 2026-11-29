@@ -1,5 +1,6 @@
 package com.xiaoxin.paperreader.ui
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
 import android.content.ClipData
@@ -7,16 +8,20 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.BatteryManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.StyleSpan
+import android.text.style.UnderlineSpan
 import android.view.ActionMode
 import android.view.GestureDetector
 import android.view.KeyEvent
@@ -29,17 +34,23 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.webkit.WebViewAssetLoader
+import com.xiaoxin.paperreader.audio.AmbientSoundEngine
+import com.xiaoxin.paperreader.audio.AmbientSoundType
+import com.xiaoxin.paperreader.audio.AudiobookPlaybackService
+import com.xiaoxin.paperreader.audio.ModernNarratorEngine
 import com.xiaoxin.paperreader.databinding.ActivityReaderBinding
 import com.xiaoxin.paperreader.model.BookFormat
 import com.xiaoxin.paperreader.model.BookItem
@@ -93,6 +104,7 @@ class ReaderActivity : AppCompatActivity() {
     private var pendingJumpToLastPage: Boolean = false
     private var pendingTargetPage: Int = -1
     private var pendingAnchor: String = ""
+    private var pendingAutoStartTtsAfterLoad: Boolean = false
 
     private var currentSelectedText: String = ""
     private var activeTabIndex: Int = 0
@@ -101,6 +113,15 @@ class ReaderActivity : AppCompatActivity() {
     private var sessionPagesTurned: Int = 0
     private var pageTurnCounter: Int = 0
     private var customFontRevision: Long = System.currentTimeMillis()
+
+    // v3.0 Modern Audiobook Studio & Ambient Soundscape Engine
+    private lateinit var narrator: ModernNarratorEngine
+    private val ambientEngine = AmbientSoundEngine()
+    private var isStudioCollapsed: Boolean = false
+
+    // Sleep Timer (-1 = End of Chapter, 0 = Off, >0 = remaining seconds)
+    private var sleepTimerRemainingSec: Int = 0
+    private var sleepStopAtChapterEnd: Boolean = false
 
     private val importFontLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -136,12 +157,17 @@ class ReaderActivity : AppCompatActivity() {
         }
     }
 
+    private val notifPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ -> }
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private var autoTurnElapsedMs: Long = 0L
+
     private val autoTurnTickRunnable = object : Runnable {
         override fun run() {
             val sec = settings.autoTurnSeconds
-            if (sec > 0 && binding.hudContainer.visibility != View.VISIBLE && !isTtsPlaying) {
+            if (sec > 0 && binding.hudContainer.visibility != View.VISIBLE && !narrator.isPlaying) {
                 autoTurnElapsedMs += 250L
                 val totalMs = sec * 1000L
                 binding.paperOverlay.autoTurnProgressRatio =
@@ -158,11 +184,52 @@ class ReaderActivity : AppCompatActivity() {
         }
     }
 
-    private var tts: TextToSpeech? = null
-    private var isTtsReady: Boolean = false
-    private var isTtsPlaying: Boolean = false
-    private var ttsSentences: List<String> = emptyList()
-    private var ttsSentenceIndex: Int = 0
+    private val sleepTimerRunnable = object : Runnable {
+        override fun run() {
+            if (sleepTimerRemainingSec > 0) {
+                sleepTimerRemainingSec--
+                val minLeft = (sleepTimerRemainingSec + 59) / 60
+                binding.btnTtsSleep.text = if (sleepTimerRemainingSec < 60) {
+                    "🌙 ${sleepTimerRemainingSec}s"
+                } else {
+                    "🌙 ${minLeft}p"
+                }
+
+                // Gentle 15-second volume fade-out before going to sleep!
+                if (sleepTimerRemainingSec in 1..15) {
+                    val fade = (sleepTimerRemainingSec / 15f).coerceIn(0.08f, 1f)
+                    narrator.volumeGain = fade
+                    ambientEngine.setFadeMultiplier(fade)
+                }
+
+                if (sleepTimerRemainingSec <= 0) {
+                    narrator.volumeGain = 1.0f
+                    ambientEngine.setFadeMultiplier(1.0f)
+                    binding.btnTtsSleep.text = "🌙 Hẹn ngủ: Tắt"
+                    stopAudiobookAndAmbient()
+                    Toast.makeText(
+                        this@ReaderActivity,
+                        "🌙 Đã hết hẹn giờ ngủ — chúc bạn ngủ ngon!",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return
+                }
+                mainHandler.postDelayed(this, 1000L)
+            }
+        }
+    }
+
+    private val audioServiceReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != AudiobookPlaybackService.BROADCAST_CONTROL) return
+            when (intent.getStringExtra(AudiobookPlaybackService.EXTRA_CMD)) {
+                AudiobookPlaybackService.CMD_TOGGLE_PLAY -> narrator.togglePlayPause()
+                AudiobookPlaybackService.CMD_PREV -> stepBackSentenceOrChapter()
+                AudiobookPlaybackService.CMD_NEXT -> stepForwardSentenceOrChapter()
+                AudiobookPlaybackService.CMD_STOP -> closeAudiobookStudio()
+            }
+        }
+    }
 
     private var activeEdgeSlide: Int = 0
     private var lastEdgeTouchY: Float = 0f
@@ -197,13 +264,22 @@ class ReaderActivity : AppCompatActivity() {
             return
         }
 
+        setupNarratorEngine()
+        ContextCompat.registerReceiver(
+            this,
+            audioServiceReceiver,
+            IntentFilter(AudiobookPlaybackService.BROADCAST_CONTROL),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+
         enterImmersiveReaderMode()
         applyFontButtonTypefaces()
         setupWebView()
         setupPdfView()
-        setupSelectionAndTtsBars()
+        setupSelectionAndStudioControls()
         setupHudControls()
         applySettingsToChrome()
+        syncAmbientEngineFromSettings()
         loadBookContent()
     }
 
@@ -229,15 +305,15 @@ class ReaderActivity : AppCompatActivity() {
         repository.recordReadingSession(elapsedSec, sessionPagesTurned)
         sessionPagesTurned = 0
         persistProgressNow()
+        // Keep narrator & ambientEngine running when screen turns off so background listening works seamlessly!
     }
 
     override fun onDestroy() {
         mainHandler.removeCallbacksAndMessages(null)
-        runCatching {
-            tts?.stop()
-            tts?.shutdown()
-        }
-        tts = null
+        runCatching { unregisterReceiver(audioServiceReceiver) }
+        AudiobookPlaybackService.stopService(this)
+        ambientEngine.stop()
+        narrator.release()
         super.onDestroy()
     }
 
@@ -258,7 +334,7 @@ class ReaderActivity : AppCompatActivity() {
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        if (settings.volumeKeyTurn) {
+        if (settings.volumeKeyTurn && !narrator.isPlaying) {
             when (keyCode) {
                 KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_PAGE_DOWN -> {
                     turnNextPage()
@@ -293,6 +369,84 @@ class ReaderActivity : AppCompatActivity() {
     private fun isPagedGraphicFormat(): Boolean =
         book?.format == BookFormat.PDF || book?.format == BookFormat.CBZ
 
+    private fun setupNarratorEngine() {
+        narrator = ModernNarratorEngine(
+            context = this,
+            listener = object : ModernNarratorEngine.Listener {
+                override fun onSentenceStarted(index: Int, total: Int, sentence: String) {
+                    binding.tvTtsStatus.text = "🎧 Câu ${index + 1}/$total • ${binding.tvRunningChapter.text}"
+                    binding.tvTtsLiveQuote.text = sentence
+                    binding.seekTtsSentence.max = (total - 1).coerceAtLeast(0)
+                    binding.seekTtsSentence.progress = index.coerceIn(0, binding.seekTtsSentence.max)
+
+                    highlightKaraokeOnPage(index, -1, -1)
+                    AudiobookPlaybackService.updateNotification(
+                        context = this@ReaderActivity,
+                        bookTitle = book?.title ?: "Giấy Mực 12.7",
+                        subtitle = "(${index + 1}/$total) ${sentence.take(65)}",
+                        isPlaying = narrator.isPlaying
+                    )
+                }
+
+                override fun onWordRangeProgress(sentenceIndex: Int, charStart: Int, charEnd: Int) {
+                    val sent = narrator.sentences.getOrNull(sentenceIndex) ?: return
+                    if (charStart in 0 until sent.length && charEnd > charStart) {
+                        val safeEnd = charEnd.coerceAtMost(sent.length)
+                        val spanStr = SpannableString(sent).apply {
+                            setSpan(StyleSpan(android.graphics.Typeface.BOLD), charStart, safeEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                            setSpan(UnderlineSpan(), charStart, safeEnd, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        }
+                        binding.tvTtsLiveQuote.text = spanStr
+                    }
+                    highlightKaraokeOnPage(sentenceIndex, charStart, charEnd)
+                }
+
+                override fun onChapterCompleted() {
+                    if (sleepStopAtChapterEnd) {
+                        sleepStopAtChapterEnd = false
+                        binding.btnTtsSleep.text = "🌙 Hẹn ngủ: Tắt"
+                        stopAudiobookAndAmbient()
+                        Toast.makeText(
+                            this@ReaderActivity,
+                            "🌙 Đã đọc xong chương — tự động dừng theo hẹn giờ ngủ!",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        return
+                    }
+
+                    if (currentChapterIndex + 1 < totalChapterCount()) {
+                        pendingAutoStartTtsAfterLoad = true
+                        openWebChapter(currentChapterIndex + 1, targetPage = 0)
+                    } else {
+                        closeAudiobookStudio()
+                        Toast.makeText(this@ReaderActivity, "🎧 Đã đọc hoàn tất cuốn sách!", Toast.LENGTH_LONG).show()
+                    }
+                }
+
+                override fun onPlaybackStateChanged(isPlaying: Boolean) {
+                    binding.btnTtsPlayPause.text = if (isPlaying) "⏸ Tạm dừng" else "▶ Tiếp tục"
+                    if (binding.ttsMiniBar.visibility == View.VISIBLE) {
+                        val curSent = narrator.sentences.getOrNull(narrator.currentIndex).orEmpty()
+                        AudiobookPlaybackService.updateNotification(
+                            context = this@ReaderActivity,
+                            bookTitle = book?.title ?: "Giấy Mực 12.7",
+                            subtitle = if (isPlaying) curSent.take(65) else "Đã tạm dừng nghe sách",
+                            isPlaying = isPlaying
+                        )
+                    }
+                }
+
+                override fun onError(message: String) {
+                    Toast.makeText(this@ReaderActivity, message, Toast.LENGTH_SHORT).show()
+                }
+            }
+        ).apply {
+            voiceMode = settings.ttsVoiceMode
+            speed = settings.ttsSpeed
+            pitch = settings.ttsPitch
+        }
+    }
+
     private fun applyFontButtonTypefaces() {
         val literata = BookMemoryCache.getAssetTypeface(this, "fonts/Literata.ttf")
         binding.tvRunningBookTitle.typeface = literata
@@ -300,6 +454,7 @@ class ReaderActivity : AppCompatActivity() {
         binding.tvRunningPageInfo.typeface = literata
         binding.tvRunningClockBattery.typeface = literata
         binding.tvHudTitle.typeface = literata
+        binding.tvTtsLiveQuote.typeface = literata
 
         binding.btnFontLiterata.typeface = literata
         binding.btnFontLora.typeface = BookMemoryCache.getAssetTypeface(this, "fonts/Lora.ttf")
@@ -346,7 +501,6 @@ class ReaderActivity : AppCompatActivity() {
             displayZoomControls = false
             loadWithOverviewMode = false
             useWideViewPort = false
-            // Cache font & image subresources aggressively in Chromium RAM cache!
             cacheMode = WebSettings.LOAD_DEFAULT
             defaultTextEncodingName = "UTF-8"
         }
@@ -361,7 +515,6 @@ class ReaderActivity : AppCompatActivity() {
                 val url = request?.url ?: return null
                 val path = url.path ?: ""
 
-                // Same-origin zero-CORS high-speed streaming of embedded Vietnamese book TTFs!
                 if (path.startsWith("/__pr_fonts/")) {
                     val fontFile = path.removePrefix("/__pr_fonts/").substringBefore('?')
                     val inputStream = if (fontFile == "custom_user_font.ttf") {
@@ -411,6 +564,10 @@ class ReaderActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 repaginateCurrentWebChapter(rebuildDom = true)
+                if (pendingAutoStartTtsAfterLoad) {
+                    pendingAutoStartTtsAfterLoad = false
+                    wv.postDelayed({ startChapterAudiobook(fromCurrentPage = false) }, 350L)
+                }
             }
         }
 
@@ -566,7 +723,7 @@ class ReaderActivity : AppCompatActivity() {
         binding.paperOverlay.rulerYRatio = clamped
     }
 
-    private fun setupSelectionAndTtsBars() {
+    private fun setupSelectionAndStudioControls() {
         binding.btnSelClose.setOnClickListener { clearWebSelection() }
 
         binding.btnSelHighlight.setOnClickListener {
@@ -626,39 +783,387 @@ class ReaderActivity : AppCompatActivity() {
             val text = currentSelectedText.trim()
             if (text.isNotEmpty()) {
                 clearWebSelection()
-                speakTextList(listOf(text), autoNextChapter = false)
+                startChapterAudiobook(fromCurrentPage = true, matchSnippet = text)
             }
         }
 
+        // Modern Audiobook Studio Console Controls
+        binding.btnTtsCollapse.setOnClickListener {
+            isStudioCollapsed = !isStudioCollapsed
+            binding.ttsExpandedBody.visibility = if (isStudioCollapsed) View.GONE else View.VISIBLE
+            binding.btnTtsCollapse.text = if (isStudioCollapsed) "▴ Mở rộng" else "▾ Thu gọn"
+        }
+
+        binding.btnTtsStop.setOnClickListener { closeAudiobookStudio() }
+
+        binding.btnTtsPlayPause.setOnClickListener { narrator.togglePlayPause() }
+
+        binding.btnTtsPrevSent.setOnClickListener { stepBackSentenceOrChapter() }
+        binding.btnTtsNextSent.setOnClickListener { stepForwardSentenceOrChapter() }
+
+        binding.seekTtsSentence.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser) narrator.seekToSentence(progress)
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
+
+        binding.btnTtsVoice.setOnClickListener { showVoicePickerDialog() }
+
         binding.btnTtsSpeed.setOnClickListener {
-            val speeds = floatArrayOf(0.85f, 1.0f, 1.25f, 1.5f)
-            val idx = speeds.indexOfFirst { abs(it - settings.ttsSpeed) < 0.05f }
+            val speeds = floatArrayOf(0.8f, 0.95f, 1.0f, 1.15f, 1.25f, 1.5f, 1.75f, 2.0f)
+            val idx = speeds.indexOfFirst { abs(it - settings.ttsSpeed) < 0.04f }
             val nextSpeed = speeds[(idx + 1) % speeds.size]
             settings = settings.copy(ttsSpeed = nextSpeed)
             repository.saveSettings(settings)
-            tts?.setSpeechRate(nextSpeed)
-            binding.btnTtsSpeed.text = "${nextSpeed}x"
-            if (isTtsPlaying && ttsSentenceIndex in ttsSentences.indices) {
-                speakCurrentSentence(autoNextChapter = true)
-            }
+            narrator.applyLiveSpeedAndPitch(nextSpeed, settings.ttsPitch)
+            applySettingsToChrome()
         }
 
-        binding.btnTtsPlayPause.setOnClickListener {
-            if (isTtsPlaying) {
-                isTtsPlaying = false
-                tts?.stop()
-                binding.btnTtsPlayPause.text = "▶ Tiếp"
-                binding.tvTtsStatus.text = "🎧 Đã tạm dừng đọc"
-            } else if (ttsSentences.isNotEmpty()) {
-                isTtsPlaying = true
-                binding.btnTtsPlayPause.text = "⏸ Dừng"
-                speakCurrentSentence(autoNextChapter = true)
-            }
+        binding.btnTtsPitch.setOnClickListener {
+            val pitches = floatArrayOf(0.88f, 1.0f, 1.10f)
+            val idx = pitches.indexOfFirst { abs(it - settings.ttsPitch) < 0.04f }
+            val nextPitch = pitches[(idx + 1) % pitches.size]
+            settings = settings.copy(ttsPitch = nextPitch)
+            repository.saveSettings(settings)
+            narrator.applyLiveSpeedAndPitch(settings.ttsSpeed, nextPitch)
+            applySettingsToChrome()
         }
 
-        binding.btnTtsStop.setOnClickListener {
-            stopTtsPlayback()
+        binding.btnTtsSleep.setOnClickListener { showSleepTimerDialog() }
+        binding.btnTtsAmbient.setOnClickListener { showAmbientMixerDialog() }
+    }
+
+    private fun stepBackSentenceOrChapter() {
+        if (!narrator.stepSentence(-1) && currentChapterIndex > 0) {
+            pendingAutoStartTtsAfterLoad = true
+            openWebChapter(currentChapterIndex - 1, jumpLast = true)
         }
+    }
+
+    private fun stepForwardSentenceOrChapter() {
+        if (!narrator.stepSentence(1) && currentChapterIndex + 1 < totalChapterCount()) {
+            pendingAutoStartTtsAfterLoad = true
+            openWebChapter(currentChapterIndex + 1, targetPage = 0)
+        }
+    }
+
+    private fun requestNotifPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            runCatching { notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+        }
+    }
+
+    // --- Karaoke Sentence & Word Sync + Start From Current Page ---
+    private fun startChapterAudiobook(fromCurrentPage: Boolean = true, matchSnippet: String = "") {
+        if (isPagedGraphicFormat()) {
+            Toast.makeText(
+                this,
+                "Phòng Nghe Sách AI hỗ trợ sách chữ EPUB và TXT (tự tô sáng câu & tự lật trang).",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+        requestNotifPermissionIfNeeded()
+        hideHud()
+
+        val safeMatch = JSONObject.quote(matchSnippet.take(90))
+        val jsPrepare = """
+            (function() {
+                var scroller = document.getElementById('pr-eink-columns');
+                if (!scroller) return JSON.stringify({ startIdx: 0, list: [] });
+
+                // Restore clean HTML before wrapping karaoke sentence spans
+                if (typeof window.__prRawHtml === 'string') {
+                    scroller.innerHTML = window.__prRawHtml;
+                }
+
+                var walker = document.createTreeWalker(scroller, NodeFilter.SHOW_TEXT, null, false);
+                var nodes = [];
+                var n;
+                while ((n = walker.nextNode())) {
+                    var pTag = n.parentNode ? n.parentNode.nodeName : '';
+                    if (pTag !== 'SCRIPT' && pTag !== 'STYLE' && n.nodeValue && n.nodeValue.trim().length > 1) {
+                        nodes.push(n);
+                    }
+                }
+
+                var sentences = [];
+                var sIdx = 0;
+                var segRe = /[^.!?…\n]+[.!?…]*/g;
+
+                for (var i = 0; i < nodes.length; i++) {
+                    var tn = nodes[i];
+                    var raw = tn.nodeValue;
+                    var matches = raw.match(segRe);
+                    if (!matches) continue;
+                    var frag = document.createDocumentFragment();
+                    var pos = 0;
+                    for (var m = 0; m < matches.length; m++) {
+                        var piece = matches[m];
+                        var foundAt = raw.indexOf(piece, pos);
+                        if (foundAt > pos) {
+                            frag.appendChild(document.createTextNode(raw.slice(pos, foundAt)));
+                        }
+                        var clean = piece.replace(/\s+/g, ' ').trim();
+                        if (clean.length >= 2) {
+                            var sp = document.createElement('span');
+                            sp.className = 'pr-tts-s';
+                            sp.id = 'pr-s-' + sIdx;
+                            sp.setAttribute('data-raw', piece);
+                            sp.textContent = piece;
+                            frag.appendChild(sp);
+                            sentences.push(clean);
+                            sIdx++;
+                        } else {
+                            frag.appendChild(document.createTextNode(piece));
+                        }
+                        pos = foundAt + piece.length;
+                    }
+                    if (pos < raw.length) {
+                        frag.appendChild(document.createTextNode(raw.slice(pos)));
+                    }
+                    tn.parentNode.replaceChild(frag, tn);
+                }
+
+                // Recalculate column count after lightweight span wrap
+                if (window.__prRecalcAndGo && window.__prState) {
+                    window.__prRecalcAndGo(window.__prState.page, "");
+                }
+
+                var startIdx = 0;
+                var snippet = $safeMatch;
+                if (snippet && snippet.length >= 3) {
+                    for (var k = 0; k < sentences.length; k++) {
+                        if (sentences[k].indexOf(snippet) >= 0 || snippet.indexOf(sentences[k]) >= 0) {
+                            startIdx = k;
+                            break;
+                        }
+                    }
+                } else if ($fromCurrentPage) {
+                    var clip = document.getElementById('pr-eink-clip');
+                    var clipLeft = clip ? clip.getBoundingClientRect().left : 0;
+                    for (var j = 0; j < sentences.length; j++) {
+                        var el = document.getElementById('pr-s-' + j);
+                        if (el) {
+                            var r = el.getBoundingClientRect();
+                            if (r.width > 0 && r.left >= clipLeft - 14) {
+                                startIdx = j;
+                                break;
+                            }
+                        }
+                    }
+                }
+                return JSON.stringify({ startIdx: startIdx, list: sentences });
+            })();
+        """.trimIndent()
+
+        binding.webViewReader.evaluateJavascript(jsPrepare) { rawEval ->
+            val decodedJson = runCatching { JSONArray("[$rawEval]").getString(0) }.getOrDefault("")
+            val parsed = runCatching { JSONObject(decodedJson) }.getOrNull()
+            if (parsed == null) {
+                Toast.makeText(this, "Không thể trích xuất văn bản chương này", Toast.LENGTH_SHORT).show()
+                return@evaluateJavascript
+            }
+            val arr = parsed.optJSONArray("list") ?: JSONArray()
+            val list = ArrayList<String>(arr.length())
+            for (i in 0 until arr.length()) {
+                list.add(arr.getString(i))
+            }
+            val startAt = parsed.optInt("startIdx", 0)
+            if (list.isEmpty()) {
+                Toast.makeText(this, "Chương này không có nội dung chữ để nghe", Toast.LENGTH_SHORT).show()
+                return@evaluateJavascript
+            }
+
+            binding.ttsMiniBar.visibility = View.VISIBLE
+            isStudioCollapsed = false
+            binding.ttsExpandedBody.visibility = View.VISIBLE
+            binding.btnTtsCollapse.text = "▾ Thu gọn"
+            applySettingsToChrome()
+            narrator.startQueue(list, startIndex = startAt)
+        }
+    }
+
+    private fun highlightKaraokeOnPage(sentenceIdx: Int, wordStart: Int, wordEnd: Int) {
+        if (isPagedGraphicFormat()) return
+        val js = """
+            (function() {
+                var prev = window.__prActiveSpan;
+                if (prev && prev.id !== 'pr-s-$sentenceIdx') {
+                    prev.classList.remove('pr-tts-active');
+                    var rawPrev = prev.getAttribute('data-raw');
+                    if (rawPrev) prev.textContent = rawPrev;
+                }
+                var el = document.getElementById('pr-s-$sentenceIdx');
+                if (!el) return;
+                window.__prActiveSpan = el;
+                el.classList.add('pr-tts-active');
+
+                var rawTxt = el.getAttribute('data-raw') || el.textContent || '';
+                if ($wordStart >= 0 && $wordEnd > $wordStart && $wordEnd <= rawTxt.length) {
+                    var a = rawTxt.slice(0, $wordStart).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+                    var b = rawTxt.slice($wordStart, $wordEnd).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+                    var c = rawTxt.slice($wordEnd).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+                    el.innerHTML = a + '<span class="pr-tts-word">' + b + '</span>' + c;
+                }
+
+                // Auto-turn E-Ink spread if sentence moved onto another page!
+                var scroller = document.getElementById('pr-eink-columns');
+                if (scroller && window.__prState && window.__prGoToPage) {
+                    var rect = el.getBoundingClientRect();
+                    var scRect = scroller.getBoundingClientRect();
+                    if (rect.width > 0) {
+                        var offsetLeft = Math.max(0, rect.left - scRect.left);
+                        var targetPage = Math.floor(offsetLeft / window.__prState.stride);
+                        if (targetPage !== window.__prState.page) {
+                            window.__prGoToPage(targetPage);
+                        }
+                    }
+                }
+            })();
+        """.trimIndent()
+        binding.webViewReader.evaluateJavascript(js, null)
+    }
+
+    private fun closeAudiobookStudio() {
+        narrator.stopAll()
+        AudiobookPlaybackService.stopService(this)
+        binding.ttsMiniBar.visibility = View.GONE
+        binding.webViewReader.evaluateJavascript(
+            "(function(){ var p = window.__prActiveSpan; if (p) { p.classList.remove('pr-tts-active'); var r = p.getAttribute('data-raw'); if (r) p.textContent = r; } })();",
+            null
+        )
+    }
+
+    private fun stopAudiobookAndAmbient() {
+        closeAudiobookStudio()
+        settings = settings.copy(ambientSoundName = AmbientSoundType.OFF.name)
+        repository.saveSettings(settings)
+        syncAmbientEngineFromSettings()
+        applySettingsToChrome()
+    }
+
+    private fun showVoicePickerDialog() {
+        val voices = narrator.getAvailableVoices()
+        val labels = voices.map { v ->
+            val mark = if (v.id == settings.ttsVoiceMode) "● " else "○ "
+            "$mark${v.label}"
+        }.toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle("🎙 Chọn Giọng Đọc Sách AI")
+            .setItems(labels) { _, which ->
+                val chosen = voices[which]
+                settings = settings.copy(ttsVoiceMode = chosen.id)
+                repository.saveSettings(settings)
+                narrator.voiceMode = chosen.id
+                applySettingsToChrome()
+                if (narrator.isPlaying) {
+                    narrator.seekToSentence(narrator.currentIndex)
+                }
+            }
+            .setNegativeButton("Đóng", null)
+            .show()
+    }
+
+    private fun showSleepTimerDialog() {
+        val options = arrayOf(
+            "Tắt hẹn giờ ngủ",
+            "🌙 Sau 15 phút (Nhỏ dần âm lượng 15s cuối)",
+            "🌙 Sau 30 phút",
+            "🌙 Sau 45 phút",
+            "🌙 Sau 60 phút",
+            "📖 Đọc hết chương hiện tại rồi tự dừng"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("🌙 Hẹn Giờ Ngủ Thông Minh")
+            .setItems(options) { _, which ->
+                mainHandler.removeCallbacks(sleepTimerRunnable)
+                narrator.volumeGain = 1.0f
+                ambientEngine.setFadeMultiplier(1.0f)
+                sleepStopAtChapterEnd = false
+                sleepTimerRemainingSec = 0
+
+                when (which) {
+                    0 -> binding.btnTtsSleep.text = "🌙 Hẹn ngủ: Tắt"
+                    1 -> startSleepCountdown(15 * 60)
+                    2 -> startSleepCountdown(30 * 60)
+                    3 -> startSleepCountdown(45 * 60)
+                    4 -> startSleepCountdown(60 * 60)
+                    5 -> {
+                        sleepStopAtChapterEnd = true
+                        binding.btnTtsSleep.text = "🌙 Hết chương"
+                        Toast.makeText(this, "Sẽ tự dừng khi đọc xong chương này", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            .show()
+    }
+
+    private fun startSleepCountdown(seconds: Int) {
+        sleepTimerRemainingSec = seconds
+        binding.btnTtsSleep.text = "🌙 ${seconds / 60}p"
+        mainHandler.postDelayed(sleepTimerRunnable, 1000L)
+    }
+
+    private fun showAmbientMixerDialog() {
+        val types = AmbientSoundType.entries
+        val currentType = AmbientSoundType.fromName(settings.ambientSoundName)
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 24, 48, 12)
+        }
+
+        val volLabel = TextView(this).apply {
+            text = "Âm lượng tiếng nền thư giãn: ${settings.ambientVolume}%"
+            textSize = 13.5f
+        }
+        val volSeek = SeekBar(this).apply {
+            max = 100
+            progress = settings.ambientVolume
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    if (fromUser) {
+                        settings = settings.copy(ambientVolume = p)
+                        repository.saveSettings(settings)
+                        volLabel.text = "Âm lượng tiếng nền thư giãn: $p%"
+                        ambientEngine.setVolumePercent(p)
+                    }
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        container.addView(volLabel)
+        container.addView(volSeek)
+
+        val labels = types.map { t ->
+            val mark = if (t == currentType) "● " else "○ "
+            "$mark${t.displayName}"
+        }.toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle("🌧 Không Gian Âm Thanh Đọc & Nghe Sách")
+            .setItems(labels) { _, which ->
+                val chosen = types[which]
+                settings = settings.copy(ambientSoundName = chosen.name)
+                repository.saveSettings(settings)
+                syncAmbientEngineFromSettings()
+                applySettingsToChrome()
+            }
+            .setView(container)
+            .setPositiveButton("Xong", null)
+            .show()
+    }
+
+    private fun syncAmbientEngineFromSettings() {
+        val type = AmbientSoundType.fromName(settings.ambientSoundName)
+        ambientEngine.setSound(type, settings.ambientVolume)
     }
 
     private fun clearWebSelection() {
@@ -706,123 +1211,6 @@ class ReaderActivity : AppCompatActivity() {
         }.onFailure {
             Toast.makeText(this, "Không tìm thấy trình duyệt để mở liên kết", Toast.LENGTH_SHORT).show()
         }
-    }
-
-    private fun startChapterTts() {
-        if (isPagedGraphicFormat()) {
-            Toast.makeText(
-                this,
-                "Đọc sách nói TTS hỗ trợ cho sách chữ EPUB và TXT.",
-                Toast.LENGTH_SHORT
-            ).show()
-            return
-        }
-        hideHud()
-        binding.webViewReader.evaluateJavascript(
-            "(function(){ var el = document.getElementById('pr-eink-columns') || document.body; return el ? el.innerText : ''; })();"
-        ) { rawJson ->
-            val rawText = runCatching {
-                JSONArray("[$rawJson]").getString(0)
-            }.getOrDefault("")
-
-            val sentences = rawText
-                .split(Regex("(?<=[.!?…\\n])\\s+"))
-                .map { it.trim() }
-                .filter { it.length >= 2 }
-                .flatMap { chunkLongSentence(it, 260) }
-
-            if (sentences.isEmpty()) {
-                Toast.makeText(this, "Chương này không có văn bản để đọc", Toast.LENGTH_SHORT).show()
-            } else {
-                speakTextList(sentences, autoNextChapter = true)
-            }
-        }
-    }
-
-    private fun chunkLongSentence(s: String, maxLen: Int): List<String> {
-        if (s.length <= maxLen) return listOf(s)
-        val out = mutableListOf<String>()
-        var idx = 0
-        while (idx < s.length) {
-            val end = (idx + maxLen).coerceAtMost(s.length)
-            out.add(s.substring(idx, end))
-            idx = end
-        }
-        return out
-    }
-
-    private fun speakTextList(sentences: List<String>, autoNextChapter: Boolean) {
-        ttsSentences = sentences
-        ttsSentenceIndex = 0
-        isTtsPlaying = true
-        binding.ttsMiniBar.visibility = View.VISIBLE
-        binding.btnTtsSpeed.text = "${settings.ttsSpeed}x"
-        binding.btnTtsPlayPause.text = "⏸ Dừng"
-        binding.tvTtsStatus.text = "🎧 Đang khởi động giọng đọc..."
-
-        if (tts == null) {
-            tts = TextToSpeech(this) { status ->
-                if (status == TextToSpeech.SUCCESS) {
-                    val viRes = tts?.setLanguage(Locale("vi", "VN"))
-                    if (viRes == TextToSpeech.LANG_MISSING_DATA || viRes == TextToSpeech.LANG_NOT_SUPPORTED) {
-                        tts?.language = Locale.getDefault()
-                    }
-                    tts?.setSpeechRate(settings.ttsSpeed)
-                    isTtsReady = true
-                    attachTtsListener(autoNextChapter)
-                    runOnUiThread { speakCurrentSentence(autoNextChapter) }
-                } else {
-                    runOnUiThread {
-                        Toast.makeText(
-                            this,
-                            "Máy chưa bật dịch vụ Giọng nói (Google TTS) trong Cài đặt Android.",
-                            Toast.LENGTH_LONG
-                        ).show()
-                        stopTtsPlayback()
-                    }
-                }
-            }
-        } else if (isTtsReady) {
-            tts?.setSpeechRate(settings.ttsSpeed)
-            attachTtsListener(autoNextChapter)
-            speakCurrentSentence(autoNextChapter)
-        }
-    }
-
-    private fun attachTtsListener(autoNextChapter: Boolean) {
-        tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) {}
-            override fun onDone(utteranceId: String?) {
-                runOnUiThread {
-                    if (!isTtsPlaying) return@runOnUiThread
-                    ttsSentenceIndex++
-                    if (ttsSentenceIndex < ttsSentences.size) {
-                        speakCurrentSentence(autoNextChapter)
-                    } else if (autoNextChapter && currentChapterIndex + 1 < totalChapterCount()) {
-                        openWebChapter(currentChapterIndex + 1, targetPage = 0)
-                        binding.webViewReader.postDelayed({ startChapterTts() }, 650L)
-                    } else {
-                        stopTtsPlayback()
-                    }
-                }
-            }
-            @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String?) {}
-        })
-    }
-
-    private fun speakCurrentSentence(autoNextChapter: Boolean) {
-        if (!isTtsPlaying || ttsSentenceIndex !in ttsSentences.indices) return
-        val line = ttsSentences[ttsSentenceIndex]
-        binding.tvTtsStatus.text =
-            "🎧 (${ttsSentenceIndex + 1}/${ttsSentences.size}) ${line.take(42)}..."
-        tts?.speak(line, TextToSpeech.QUEUE_FLUSH, null, "utt_$ttsSentenceIndex")
-    }
-
-    private fun stopTtsPlayback() {
-        isTtsPlaying = false
-        tts?.stop()
-        binding.ttsMiniBar.visibility = View.GONE
     }
 
     private fun loadBookContent() {
@@ -1015,6 +1403,7 @@ class ReaderActivity : AppCompatActivity() {
         pendingAnchor = ""
 
         val hlBg = if (theme.isDark) "rgba(185, 162, 78, 0.34)" else "rgba(228, 205, 112, 0.52)"
+        val ttsSentBg = if (theme.isDark) "rgba(195, 168, 72, 0.32)" else "rgba(226, 194, 88, 0.44)"
 
         val js = """
             (function() {
@@ -1029,7 +1418,6 @@ class ReaderActivity : AppCompatActivity() {
                 var forceRebuild = $rebuildDom;
                 var hlList = JSON.parse($safeHighlightsJson);
 
-                // Inject @font-face once per document so Vietnamese fonts stay parsed in Blink RAM
                 var fontFaceEl = document.getElementById('pr-font-faces');
                 if (!fontFaceEl || window.__prFontRev !== $customFontRevision) {
                     window.__prFontRev = $customFontRevision;
@@ -1084,7 +1472,6 @@ class ReaderActivity : AppCompatActivity() {
                     });
                 }
 
-                // Only rebuild DOM when chapter loads or Bionic/Highlights actually change -> <3ms instant font/size updates!
                 if (isFirstWrap || forceRebuild) {
                     if (!isFirstWrap && typeof window.__prRawHtml === 'string') {
                         scroller.innerHTML = window.__prRawHtml;
@@ -1151,6 +1538,8 @@ class ReaderActivity : AppCompatActivity() {
                     '#pr-eink-columns { height: ' + clipH + 'px !important; column-width: ' + colW + 'px !important; column-gap: ' + gutter + 'px !important; column-fill: auto !important; font-family: ' + fontStack + ' !important; font-size: ${settings.fontSizeSp}px !important; font-weight: ${settings.fontWeight} !important; font-kerning: normal !important; font-variant-ligatures: common-ligatures !important; text-rendering: optimizeLegibility !important; -webkit-font-smoothing: antialiased !important; line-height: ${settings.lineHeight} !important; text-align: $alignCss !important; color: ${theme.inkHex} !important; transition: none !important; will-change: transform; }' +
                     '#pr-eink-columns * { background-color: transparent !important; color: inherit !important; max-width: 100% !important; }' +
                     '#pr-eink-columns mark.pr-hl { background-color: $hlBg !important; border-bottom: 1.5px solid ${theme.inkHex} !important; padding: 0 2px; }' +
+                    '#pr-eink-columns span.pr-tts-active { background-color: $ttsSentBg !important; border-radius: 3px; padding: 1px 0; }' +
+                    '#pr-eink-columns span.pr-tts-word { font-weight: ' + boldWeight + ' !important; border-bottom: 2px solid ${theme.inkHex} !important; }' +
                     '#pr-eink-columns b.pr-bio { font-weight: ' + boldWeight + ' !important; }' +
                     '#pr-eink-columns p { margin: 0 0 0.68em 0 !important; text-indent: 1.4em; orphans: 2; widows: 2; }' +
                     '#pr-eink-columns h1, #pr-eink-columns h2, #pr-eink-columns h3 { text-indent: 0 !important; text-align: left !important; line-height: 1.32 !important; margin: 0.4em 0 0.7em 0 !important; break-after: avoid; }' +
@@ -1413,8 +1802,14 @@ class ReaderActivity : AppCompatActivity() {
             binding.paperOverlay.showTransientHudPill("Chân trang: ${next.displayName}")
         }
 
+        binding.btnAmbientHud.setOnClickListener { showAmbientMixerDialog() }
+
         binding.btnTtsStart.setOnClickListener {
-            if (isTtsPlaying) stopTtsPlayback() else startChapterTts()
+            if (binding.ttsMiniBar.visibility == View.VISIBLE) {
+                closeAudiobookStudio()
+            } else {
+                startChapterAudiobook(fromCurrentPage = true)
+            }
         }
 
         binding.btnSpreadToggle.setOnClickListener {
@@ -1574,7 +1969,6 @@ class ReaderActivity : AppCompatActivity() {
             applySettingsToChrome()
         }
 
-        // 6 Built-in Vietnamese Book Fonts + Custom TTF Importer
         val fontMap = listOf(
             binding.btnFontLiterata to ReaderFont.LITERATA,
             binding.btnFontLora to ReaderFont.LORA,
@@ -1773,18 +2167,48 @@ class ReaderActivity : AppCompatActivity() {
         }
         binding.ttsMiniBar.background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = 8f
+            cornerRadius = 10f
             setColor(theme.surfaceColor)
             setStroke(2, theme.inkColor)
         }
+
         binding.tvTtsStatus.setTextColor(theme.inkColor)
+        binding.tvTtsLiveQuote.setTextColor(theme.mutedColor)
         binding.btnTtsStop.setTextColor(theme.inkColor)
         binding.btnSelClose.setTextColor(theme.inkColor)
-        styleOutline(binding.btnSelHighlight, theme)
-        styleOutline(binding.btnSelNote, theme)
-        styleOutline(binding.btnSelLookup, theme)
-        styleOutline(binding.btnSelSpeak, theme)
-        styleOutline(binding.btnTtsSpeed, theme)
+
+        val ambientType = AmbientSoundType.fromName(settings.ambientSoundName)
+        binding.btnAmbientHud.text = ambientType.shortLabel
+        binding.btnTtsAmbient.text = ambientType.shortLabel
+        binding.btnTtsVoice.text = narrator.getShortVoiceLabel()
+        binding.btnTtsSpeed.text = "⚡ ${settings.ttsSpeed}x"
+        binding.btnTtsPitch.text = when {
+            settings.ttsPitch < 0.94f -> "🎼 Trầm ấm"
+            settings.ttsPitch > 1.05f -> "🎼 Thanh sáng"
+            else -> "🎼 Tự nhiên"
+        }
+
+        listOf(
+            binding.btnSelHighlight,
+            binding.btnSelNote,
+            binding.btnSelLookup,
+            binding.btnSelSpeak,
+            binding.btnTtsSleep,
+            binding.btnTtsCollapse,
+            binding.btnTtsPrevSent,
+            binding.btnTtsNextSent,
+            binding.btnTtsVoice,
+            binding.btnTtsSpeed,
+            binding.btnTtsPitch
+        ).forEach { styleOutline(it, theme) }
+
+        if (ambientType != AmbientSoundType.OFF) {
+            styleSolid(binding.btnAmbientHud, theme)
+            styleSolid(binding.btnTtsAmbient, theme)
+        } else {
+            styleOutline(binding.btnAmbientHud, theme)
+            styleOutline(binding.btnTtsAmbient, theme)
+        }
         styleSolid(binding.btnTtsPlayPause, theme)
 
         binding.tvRunningBookTitle.setTextColor(theme.mutedColor)

@@ -148,71 +148,213 @@
                     android:textStyle="bold" />
             </LinearLayout>
 
-            <!-- Floating Audio TTS Mini-Player -->
+            <!-- Modern Audiobook Studio Console (Collapsible E-Ink Player) -->
             <LinearLayout
                 android:id="@+id/ttsMiniBar"
-                android:layout_width="wrap_content"
-                android:layout_height="42dp"
+                android:layout_width="700dp"
+                android:layout_height="wrap_content"
                 android:layout_gravity="bottom|center_horizontal"
                 android:layout_marginBottom="10dp"
                 android:background="@drawable/bg_eink_card"
-                android:elevation="6dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:paddingStart="14dp"
-                android:paddingEnd="10dp"
+                android:clickable="true"
+                android:elevation="8dp"
+                android:focusable="true"
+                android:orientation="vertical"
+                android:paddingStart="16dp"
+                android:paddingTop="10dp"
+                android:paddingEnd="14dp"
+                android:paddingBottom="12dp"
                 android:visibility="gone">
 
-                <TextView
-                    android:id="@+id/tvTtsStatus"
-                    android:layout_width="wrap_content"
+                <!-- Header Row -->
+                <LinearLayout
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginEnd="12dp"
-                    android:ellipsize="end"
-                    android:fontFamily="serif"
-                    android:maxLines="1"
-                    android:maxWidth="300dp"
-                    android:text="🎧 Đang đọc sách nói..."
-                    android:textColor="#1A1A18"
-                    android:textSize="12.5sp"
-                    android:textStyle="bold" />
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
 
-                <TextView
-                    android:id="@+id/btnTtsSpeed"
-                    android:layout_width="wrap_content"
-                    android:layout_height="30dp"
-                    android:layout_marginEnd="8dp"
-                    android:background="@drawable/bg_eink_outline_button"
-                    android:gravity="center"
-                    android:paddingStart="10dp"
-                    android:paddingEnd="10dp"
-                    android:text="1.0x"
-                    android:textColor="#1A1A18"
-                    android:textSize="12sp" />
+                    <TextView
+                        android:id="@+id/tvTtsStatus"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:ellipsize="end"
+                        android:fontFamily="serif"
+                        android:maxLines="1"
+                        android:text="🎧 Phòng Nghe Sách AI • Câu 1/1"
+                        android:textColor="#1A1A18"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
 
-                <TextView
-                    android:id="@+id/btnTtsPlayPause"
-                    android:layout_width="wrap_content"
-                    android:layout_height="30dp"
-                    android:layout_marginEnd="8dp"
-                    android:background="@drawable/bg_eink_solid_button"
-                    android:gravity="center"
-                    android:paddingStart="12dp"
-                    android:paddingEnd="12dp"
-                    android:text="⏸ Dừng"
-                    android:textColor="#F3F2EC"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
+                    <TextView
+                        android:id="@+id/btnTtsSleep"
+                        android:layout_width="wrap_content"
+                        android:layout_height="28dp"
+                        android:layout_marginEnd="8dp"
+                        android:background="@drawable/bg_eink_outline_button"
+                        android:gravity="center"
+                        android:paddingStart="10dp"
+                        android:paddingEnd="10dp"
+                        android:text="🌙 Hẹn ngủ: Tắt"
+                        android:textColor="#1A1A18"
+                        android:textSize="11.5sp" />
 
-                <TextView
-                    android:id="@+id/btnTtsStop"
-                    android:layout_width="30dp"
-                    android:layout_height="30dp"
-                    android:gravity="center"
-                    android:text="✕"
-                    android:textColor="#1A1A18"
-                    android:textSize="13sp"
-                    android:textStyle="bold" />
+                    <TextView
+                        android:id="@+id/btnTtsCollapse"
+                        android:layout_width="wrap_content"
+                        android:layout_height="28dp"
+                        android:layout_marginEnd="8dp"
+                        android:background="@drawable/bg_eink_outline_button"
+                        android:gravity="center"
+                        android:paddingStart="10dp"
+                        android:paddingEnd="10dp"
+                        android:text="▾ Thu gọn"
+                        android:textColor="#1A1A18"
+                        android:textSize="11.5sp" />
+
+                    <TextView
+                        android:id="@+id/btnTtsStop"
+                        android:layout_width="28dp"
+                        android:layout_height="28dp"
+                        android:gravity="center"
+                        android:text="✕"
+                        android:textColor="#1A1A18"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <!-- Collapsible Studio Body -->
+                <LinearLayout
+                    android:id="@+id/ttsExpandedBody"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:id="@+id/tvTtsLiveQuote"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:ellipsize="end"
+                        android:fontFamily="serif"
+                        android:maxLines="2"
+                        android:text="Đang chuẩn bị giọng đọc truyền cảm..."
+                        android:textColor="#636159"
+                        android:textSize="12.5sp" />
+
+                    <SeekBar
+                        android:id="@+id/seekTtsSentence"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:max="100" />
+
+                    <!-- Transport & Voice/Ambient Controls -->
+                    <HorizontalScrollView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:scrollbars="none">
+
+                        <LinearLayout
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:id="@+id/btnTtsPrevSent"
+                                android:layout_width="wrap_content"
+                                android:layout_height="34dp"
+                                android:layout_marginEnd="6dp"
+                                android:background="@drawable/bg_eink_outline_button"
+                                android:gravity="center"
+                                android:paddingStart="11dp"
+                                android:paddingEnd="11dp"
+                                android:text="⏮ -1 câu"
+                                android:textColor="#1A1A18"
+                                android:textSize="12sp" />
+
+                            <TextView
+                                android:id="@+id/btnTtsPlayPause"
+                                android:layout_width="wrap_content"
+                                android:layout_height="34dp"
+                                android:layout_marginEnd="6dp"
+                                android:background="@drawable/bg_eink_solid_button"
+                                android:gravity="center"
+                                android:paddingStart="15dp"
+                                android:paddingEnd="15dp"
+                                android:text="⏸ Tạm dừng"
+                                android:textColor="#F3F2EC"
+                                android:textSize="12.5sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/btnTtsNextSent"
+                                android:layout_width="wrap_content"
+                                android:layout_height="34dp"
+                                android:layout_marginEnd="10dp"
+                                android:background="@drawable/bg_eink_outline_button"
+                                android:gravity="center"
+                                android:paddingStart="11dp"
+                                android:paddingEnd="11dp"
+                                android:text="+1 câu ⏭"
+                                android:textColor="#1A1A18"
+                                android:textSize="12sp" />
+
+                            <TextView
+                                android:id="@+id/btnTtsVoice"
+                                android:layout_width="wrap_content"
+                                android:layout_height="34dp"
+                                android:layout_marginEnd="6dp"
+                                android:background="@drawable/bg_eink_outline_button"
+                                android:gravity="center"
+                                android:paddingStart="11dp"
+                                android:paddingEnd="11dp"
+                                android:text="🎙 Cloud AI Việt"
+                                android:textColor="#1A1A18"
+                                android:textSize="12sp" />
+
+                            <TextView
+                                android:id="@+id/btnTtsSpeed"
+                                android:layout_width="wrap_content"
+                                android:layout_height="34dp"
+                                android:layout_marginEnd="6dp"
+                                android:background="@drawable/bg_eink_outline_button"
+                                android:gravity="center"
+                                android:paddingStart="11dp"
+                                android:paddingEnd="11dp"
+                                android:text="⚡ 1.0x"
+                                android:textColor="#1A1A18"
+                                android:textSize="12sp" />
+
+                            <TextView
+                                android:id="@+id/btnTtsPitch"
+                                android:layout_width="wrap_content"
+                                android:layout_height="34dp"
+                                android:layout_marginEnd="6dp"
+                                android:background="@drawable/bg_eink_outline_button"
+                                android:gravity="center"
+                                android:paddingStart="11dp"
+                                android:paddingEnd="11dp"
+                                android:text="🎼 Tự nhiên"
+                                android:textColor="#1A1A18"
+                                android:textSize="12sp" />
+
+                            <TextView
+                                android:id="@+id/btnTtsAmbient"
+                                android:layout_width="wrap_content"
+                                android:layout_height="34dp"
+                                android:background="@drawable/bg_eink_outline_button"
+                                android:gravity="center"
+                                android:paddingStart="11dp"
+                                android:paddingEnd="11dp"
+                                android:text="🌧 Nền: Tắt"
+                                android:textColor="#1A1A18"
+                                android:textSize="12sp" />
+                        </LinearLayout>
+                    </HorizontalScrollView>
+                </LinearLayout>
             </LinearLayout>
         </FrameLayout>
 
@@ -305,6 +447,19 @@
                 android:textStyle="bold" />
 
             <TextView
+                android:id="@+id/btnAmbientHud"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:layout_marginEnd="8dp"
+                android:background="@drawable/bg_eink_outline_button"
+                android:gravity="center"
+                android:paddingStart="11dp"
+                android:paddingEnd="11dp"
+                android:text="🌧 Nền: Tắt"
+                android:textColor="#1A1A18"
+                android:textSize="12sp" />
+
+            <TextView
                 android:id="@+id/btnTtsStart"
                 android:layout_width="wrap_content"
                 android:layout_height="38dp"
@@ -313,9 +468,10 @@
                 android:gravity="center"
                 android:paddingStart="12dp"
                 android:paddingEnd="12dp"
-                android:text="🎧 Nghe sách"
+                android:text="🎧 Nghe sách AI"
                 android:textColor="#1A1A18"
-                android:textSize="12sp" />
+                android:textSize="12sp"
+                android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/btnSpreadToggle"

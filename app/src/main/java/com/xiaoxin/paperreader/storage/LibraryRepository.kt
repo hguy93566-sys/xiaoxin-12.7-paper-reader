@@ -640,7 +640,11 @@ class LibraryRepository(private val context: Context) {
             pdfContrastBoost = prefs.getFloat("pdfContrastBoost", 1.12f),
             mangaRtl = prefs.getBoolean("mangaRtl", false),
             footerModeName = prefs.getString("footerModeName", null) ?: "PAGE_AND_CHAPTER",
-            ttsSpeed = prefs.getFloat("ttsSpeed", 1.0f)
+            ttsSpeed = prefs.getFloat("ttsSpeed", 1.0f),
+            ttsPitch = prefs.getFloat("ttsPitch", 1.0f),
+            ttsVoiceMode = prefs.getString("ttsVoiceMode", null) ?: "CLOUD_VI",
+            ambientSoundName = prefs.getString("ambientSoundName", null) ?: "OFF",
+            ambientVolume = prefs.getInt("ambientVolume", 28)
         )
         memSettings = loaded
         return loaded
@@ -673,6 +677,10 @@ class LibraryRepository(private val context: Context) {
             .putBoolean("mangaRtl", s.mangaRtl)
             .putString("footerModeName", s.footerModeName)
             .putFloat("ttsSpeed", s.ttsSpeed)
+            .putFloat("ttsPitch", s.ttsPitch)
+            .putString("ttsVoiceMode", s.ttsVoiceMode)
+            .putString("ambientSoundName", s.ambientSoundName)
+            .putInt("ambientVolume", s.ambientVolume)
             .apply()
     }
 }

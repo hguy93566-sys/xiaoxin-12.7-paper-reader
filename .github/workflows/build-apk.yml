@@ -73,19 +73,19 @@ jobs:
       - name: Publish GitHub Release with Direct APK Download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.5.${{ github.run_number }}
-          name: "Giấy Mực 12.7 Pro - Bản Tinh Hoa v2.5 Siêu Mượt & Font Sách Việt (#${{ github.run_number }})"
+          tag_name: v3.0.${{ github.run_number }}
+          name: "Giấy Mực 12.7 Pro - Bản Audiobook AI Hiện Đại v3.0 (#${{ github.run_number }})"
           body: |
-            ### 📖 Giấy Mực 12.7 (v2.5) — Font Sách Tiếng Việt Đẹp & Tối Ưu Tốc Độ 144Hz
+            ### 🎧 Giấy Mực 12.7 (v3.0) — Phòng Nghe Sách AI Hiện Đại & Đọc Sách E-Ink 144Hz
             
-            **Tải trực tiếp file `XiaoxinPaperReader-12.7Pro.apk` ở mục Assets bên dưới (cài đè trực tiếp không mất sách/ghi chú).**
+            **Tải trực tiếp file `XiaoxinPaperReader-12.7Pro.apk` ở mục Assets bên dưới (cài đè trực tiếp giữ nguyên tủ sách & tiến độ).**
             
-            #### Nâng cấp mới trong v2.5:
-            - **6 Phông Chữ Sách Tiếng Việt Đỉnh Cao Nhúng Sẵn (100% Offline)**: `Literata` (Chuẩn sách điện tử Google Play Books), `Lora` (Chất văn học Nhã Nam), `Newsreader` (Tiểu thuyết & báo chí), `Merriweather` (Mực đậm E-Ink), `Spectral` (Cổ điển Pháp), `Be Vietnam Pro` (Không chân thiết kế riêng cho tiếng Việt) + **Hỗ trợ nạp thêm bất kỳ file `.TTF / .OTF` riêng từ máy**.
-            - **Tối ưu hiệu năng & tốc độ tải tức thì**:
-              - Lưu font không nén (`mmap` trực tiếp 0.1ms) + bật trình biên dịch tối ưu mã máy **R8 Release**.
-              - Bộ nhớ đệm `LruCache` RAM cho ảnh bìa (`RGB_565`), cấu trúc sách EPUB/TXT và bộ dựng ngầm trước trang kế tiếp (`Pre-fetch`) cho PDF/CBZ giúp lật trang **0ms không giật khung hình** trên màn 144Hz của Xiaoxin Pad Pro 12.7.
-              - Tách luồng ghi tiến độ đọc bất đồng bộ (`Async I/O`) và khởi động ấm trước nhân WebView (`Idle Pre-warm`).
+            #### Tính năng Nghe Sách Hiện Đại mới trong v3.0 (Tổng hợp tinh hoa Speechify, Audible, Fonos, ElevenLabs Reader):
+            - **Đồng bộ Karaoke Câu & Từ + Tự Lật Trang (`Live Karaoke Sync`)**: Tự động tô sáng câu và từ đang được đọc ngay trên mặt giấy E-Ink, tự động lật sang trang kế tiếp khi giọng đọc chạm cuối trang, và bắt đầu nghe ngay từ trang bạn đang mở (hoặc đoạn văn bạn bôi chọn).
+            - **Đa Giọng Đọc AI Tiếng Việt & Chỉnh Âm Sắc**: Kết hợp **Google Cloud AI Tiếng Việt** (tải đệm sẵn 2 câu kế tiếp 0ms độ trễ, tự chuyển sang giọng Offline khi mất mạng) và bộ chọn các **Giọng Neural Nam/Nữ tiếng Việt** trên máy, kèm chỉnh tốc độ `0.8x – 2.0x` và âm sắc `Trầm ấm / Tự nhiên / Thanh sáng`.
+            - **Phát Nền Khi Tắt Màn Hình & Điều Khiển Màn Hình Khóa (`MediaSession`)**: Tắt màn hình 12.7 inch để tiết kiệm pin hoặc bấm nút trên tai nghe Bluetooth vẫn nghe sách liên tục.
+            - **Không Gian Âm Thanh Nền Thư Giãn (`Procedural Soundscapes`)**: Hòa trộn tiếng **🌧 Mưa rơi hiên nhà**, **🔥 Lò sưởi củi đêm đông**, **🌊 Sóng biển đêm**, hoặc **☕ Brown Noise tĩnh tâm** phía dưới giọng đọc (hoặc bật riêng khi tự đọc sách bằng mắt).
+            - **Hẹn Giờ Ngủ Thông Minh (`Smart Sleep Timer`)**: Hẹn `15p / 30p / 45p / 60p` hoặc **Đọc hết chương hiện tại rồi tự dừng**, tự động giảm dần âm lượng êm ái trong 15 giây cuối để không làm giật mình.
           files: XiaoxinPaperReader-12.7Pro.apk
           draft: false
           prerelease: false

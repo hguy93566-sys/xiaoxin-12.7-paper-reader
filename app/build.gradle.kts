@@ -11,8 +11,8 @@ android {
         applicationId = "com.xiaoxin.paperreader"
         minSdk = 26
         targetSdk = 34
-        versionCode = 3
-        versionName = "2.5.0"
+        versionCode = 4
+        versionName = "3.0.0"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -79,6 +79,7 @@ dependencies {
     implementation("androidx.recyclerview:recyclerview:1.3.2")
     implementation("androidx.cardview:cardview:1.0.0")
     implementation("androidx.webkit:webkit:1.11.0")
+    implementation("androidx.media:media:1.7.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.4")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 }
