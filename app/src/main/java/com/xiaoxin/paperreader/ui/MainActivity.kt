@@ -83,6 +83,11 @@ class MainActivity : AppCompatActivity(), BatchDownloadManager.Listener {
         BatchDownloadManager.removeListener(this)
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        BookMemoryCache.trimMemory(level)
+    }
+
     override fun onBatchProgress(status: BatchStatusSnapshot) {
         if (status.isRunning) {
             binding.tvAppHeaderSubtitle.text =
@@ -207,7 +212,7 @@ class MainActivity : AppCompatActivity(), BatchDownloadManager.Listener {
         }
 
         binding.rootContainer.setBackgroundColor(theme.paperColor)
-        binding.tvAppHeaderTitle.text = "GIẤY MỰC 12.7  •  AI VOICE STUDIO v5.1"
+        binding.tvAppHeaderTitle.text = "GIẤY MỰC 12.7  •  AI VOICE STUDIO v5.2"
         binding.tvAppHeaderTitle.setTextColor(theme.inkColor)
         binding.tvAppHeaderSubtitle.setTextColor(theme.mutedColor)
         binding.dividerTop.setBackgroundColor(theme.inkColor)

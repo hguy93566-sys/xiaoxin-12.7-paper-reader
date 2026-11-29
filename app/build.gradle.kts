@@ -11,8 +11,8 @@ android {
         applicationId = "com.xiaoxin.paperreader"
         minSdk = 26
         targetSdk = 34
-        versionCode = 8
-        versionName = "5.1.0"
+        versionCode = 9
+        versionName = "5.2.0"
 
         ndk {
             // Target 64-bit ARM natively for Lenovo Xiaoxin Pad Pro 12.7 (TB373FU)

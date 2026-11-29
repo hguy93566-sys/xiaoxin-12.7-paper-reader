@@ -133,7 +133,12 @@ class ModernNarratorEngine(
         // 1. Curated Studio Neural AI Voices (Sherpa-ONNX VITS 100% Offline after 1-tap download)
         for (spec in SherpaNeuralVoiceManager.VOICE_CATALOG) {
             val installed = SherpaNeuralVoiceManager.isPackInstalled(appContext, spec)
-            val statusBadge = if (installed) "✓ Đã tải Offline" else "⬇ Tải 1 chạm ~${spec.approxMb}MB"
+            val dlPct = SherpaNeuralVoiceManager.getActiveDownloadPercent(spec.packKey)
+            val statusBadge = when {
+                installed -> "✓ Đã tải Offline"
+                dlPct != null -> "⏳ Đang tải ngầm $dlPct%"
+                else -> "⬇ Tải 1 chạm ~${spec.approxMb}MB"
+            }
             list.add(
                 VoiceOption(
                     id = spec.id,

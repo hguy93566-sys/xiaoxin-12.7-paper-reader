@@ -21,7 +21,10 @@ data class BookItem(
     val isFavorite: Boolean = false,
     val wordCountEstimate: Int = 6000,
     val addedAt: Long = System.currentTimeMillis(),
-    val lastReadAt: Long = 0L
+    val lastReadAt: Long = 0L,
+    val sourceUrl: String = "",
+    val storeTitle: String = "",
+    val fileSignature: String = ""
 )
 
 data class TocEntry(

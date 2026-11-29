@@ -63,7 +63,7 @@ class OnlineStoreActivity : AppCompatActivity(), BatchDownloadManager.Listener {
     private var fetchJob: Job? = null
 
     private val singleDownloadingMap = ConcurrentHashMap<String, Int>()
-    private var installedTitleMap = mapOf<String, String>()
+    private var installedLookup: LibraryRepository.InstalledLookupIndex? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -96,6 +96,11 @@ class OnlineStoreActivity : AppCompatActivity(), BatchDownloadManager.Listener {
         BatchDownloadManager.removeListener(this)
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        BookMemoryCache.trimMemory(level)
+    }
+
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         (binding.rvStoreNovels.layoutManager as? GridLayoutManager)?.spanCount = computeColumns()
@@ -119,9 +124,7 @@ class OnlineStoreActivity : AppCompatActivity(), BatchDownloadManager.Listener {
     }
 
     private fun refreshInstalledBookMap() {
-        installedTitleMap = repository.getBooks().associate { b ->
-            b.title.trim().lowercase(Locale.ROOT) to b.id
-        }
+        installedLookup = repository.buildInstalledLookupIndex()
     }
 
     private fun setupControls() {
@@ -378,8 +381,9 @@ class OnlineStoreActivity : AppCompatActivity(), BatchDownloadManager.Listener {
     // --- Batch "Download All" Feature ---
     private fun showDownloadAllBatchDialog() {
         refreshInstalledBookMap()
+        val lookup = installedLookup
         val missingBooks = displayedBooks.filter { b ->
-            !installedTitleMap.containsKey(b.title.trim().lowercase(Locale.ROOT))
+            lookup?.findBookId(b.actionUrl, b.title) == null
         }
 
         if (missingBooks.isEmpty()) {
@@ -460,8 +464,11 @@ class OnlineStoreActivity : AppCompatActivity(), BatchDownloadManager.Listener {
         val key = entry.actionUrl
         if (singleDownloadingMap.containsKey(key) || BatchDownloadManager.getItemProgress(key) != null) return
 
-        val existingId = installedTitleMap[entry.title.trim().lowercase(Locale.ROOT)]
+        // Never re-download an already installed book — open local copy immediately!
+        val existingId = installedLookup?.findBookId(entry.actionUrl, entry.title)
+            ?: repository.findExistingBook(sourceUrl = entry.actionUrl, candidateTitle = entry.title)?.id
         if (existingId != null) {
+            Toast.makeText(this, "✓ Sách đã có sẵn trong tủ — mở đọc ngay!", Toast.LENGTH_SHORT).show()
             openBookInReader(existingId)
             return
         }
@@ -491,7 +498,9 @@ class OnlineStoreActivity : AppCompatActivity(), BatchDownloadManager.Listener {
                         tempFile = payload.file,
                         extHint = payload.ext,
                         fallbackTitle = payload.resolvedTitle,
-                        fallbackAuthor = payload.resolvedAuthor
+                        fallbackAuthor = payload.resolvedAuthor,
+                        sourceUrl = entry.actionUrl,
+                        storeTitle = entry.title
                     )
                 } else null
             }
@@ -883,7 +892,7 @@ class OnlineStoreActivity : AppCompatActivity(), BatchDownloadManager.Listener {
 
                 val dlPct = singleDownloadingMap[item.actionUrl]
                     ?: BatchDownloadManager.getItemProgress(item.actionUrl)
-                val installed = installedTitleMap.containsKey(item.title.trim().lowercase(Locale.ROOT))
+                val installed = installedLookup?.findBookId(item.actionUrl, item.title) != null
 
                 when {
                     dlPct != null -> {
@@ -891,7 +900,7 @@ class OnlineStoreActivity : AppCompatActivity(), BatchDownloadManager.Listener {
                         styleOutline(b.btnDownloadNovel, theme)
                     }
                     installed -> {
-                        b.btnDownloadNovel.text = "✓ Đọc ngay →"
+                        b.btnDownloadNovel.text = "✓ Đã tải • Đọc →"
                         styleSolid(b.btnDownloadNovel, theme)
                     }
                     else -> {

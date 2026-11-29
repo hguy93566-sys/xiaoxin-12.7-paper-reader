@@ -85,7 +85,7 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-class ReaderActivity : AppCompatActivity() {
+class ReaderActivity : AppCompatActivity(), SherpaNeuralVoiceManager.VoiceDownloadListener {
 
     companion object {
         const val EXTRA_BOOK_ID = "extra_book_id"
@@ -122,6 +122,10 @@ class ReaderActivity : AppCompatActivity() {
     private val ambientEngine = AmbientSoundEngine()
     private var isStudioCollapsed: Boolean = false
     private var activeVoiceDownloadDialog: AlertDialog? = null
+    private var dialogProgressBar: android.widget.ProgressBar? = null
+    private var dialogStatusTv: TextView? = null
+    private var trackingPackKey: String? = null
+    private var pendingActivateVoiceId: String? = null
 
     // Sleep Timer (-1 = End of Chapter, 0 = Off, >0 = remaining seconds)
     private var sleepTimerRemainingSec: Int = 0
@@ -298,12 +302,14 @@ class ReaderActivity : AppCompatActivity() {
             addAction(Intent.ACTION_BATTERY_CHANGED)
         }
         registerReceiver(statusTickReceiver, filter)
+        SherpaNeuralVoiceManager.addDownloadListener(this)
         updateClockAndBatteryLabel()
         restartAutoTurnTimer()
     }
 
     override fun onPause() {
         super.onPause()
+        SherpaNeuralVoiceManager.removeDownloadListener(this)
         mainHandler.removeCallbacks(autoTurnTickRunnable)
         runCatching { unregisterReceiver(statusTickReceiver) }
         val elapsedSec = ((System.currentTimeMillis() - sessionStartMs) / 1000L).toInt()
@@ -311,6 +317,11 @@ class ReaderActivity : AppCompatActivity() {
         sessionPagesTurned = 0
         persistProgressNow()
         // Keep narrator & ambientEngine running when screen turns off so background listening works seamlessly!
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        BookMemoryCache.trimMemory(level)
     }
 
     override fun onDestroy() {
@@ -530,6 +541,10 @@ class ReaderActivity : AppCompatActivity() {
                 val url = request?.url ?: return null
                 val path = url.path ?: ""
 
+                if (path == "/favicon.ico") {
+                    return WebResourceResponse("image/x-icon", null, 204, "No Content", emptyMap(), java.io.ByteArrayInputStream(ByteArray(0)))
+                }
+
                 if (path.startsWith("/__pr_fonts/")) {
                     val fontFile = path.removePrefix("/__pr_fonts/").substringBefore('?')
                     val inputStream = if (fontFile == "custom_user_font.ttf") {
@@ -549,6 +564,25 @@ class ReaderActivity : AppCompatActivity() {
                             ),
                             inputStream
                         )
+                    }
+                }
+
+                // Resolve EPUB assets cleanly (including case-insensitive fallback for Windows-built EPUB CSS/images!)
+                if (url.host == "book.paperreader.local") {
+                    val rootDir = parsedEpub?.rootDir
+                    if (rootDir != null) {
+                        val relPath = Uri.decode(path.removePrefix("/"))
+                        val exact = File(rootDir, relPath)
+                        val resolvedFile = if (exact.exists() && exact.isFile) {
+                            exact
+                        } else {
+                            resolveCaseInsensitiveChild(rootDir, relPath)
+                        }
+                        if (resolvedFile != null && resolvedFile.exists() && resolvedFile.isFile) {
+                            val mime = guessEpubMimeType(resolvedFile.name)
+                            return WebResourceResponse(mime, "UTF-8", resolvedFile.inputStream().buffered(32_768))
+                        }
+                        return WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", emptyMap(), java.io.ByteArrayInputStream(ByteArray(0)))
                     }
                 }
 
@@ -677,6 +711,38 @@ class ReaderActivity : AppCompatActivity() {
 
             detector.onTouchEvent(event)
             false
+        }
+    }
+
+    private fun resolveCaseInsensitiveChild(rootDir: File, relPath: String): File? {
+        return runCatching {
+            var cur = rootDir
+            for (seg in relPath.split('/').filter { it.isNotEmpty() }) {
+                val direct = File(cur, seg)
+                cur = if (direct.exists()) {
+                    direct
+                } else {
+                    cur.listFiles()?.firstOrNull { it.name.equals(seg, ignoreCase = true) } ?: return null
+                }
+            }
+            cur.takeIf { it.exists() && it.canonicalPath.startsWith(rootDir.canonicalPath) }
+        }.getOrNull()
+    }
+
+    private fun guessEpubMimeType(fileName: String): String {
+        return when (fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)) {
+            "xhtml", "html", "htm" -> "text/html"
+            "css" -> "text/css"
+            "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "svg" -> "image/svg+xml"
+            "ttf" -> "font/ttf"
+            "otf" -> "font/otf"
+            "woff" -> "font/woff"
+            "woff2" -> "font/woff2"
+            else -> "application/octet-stream"
         }
     }
 
@@ -1111,13 +1177,19 @@ class ReaderActivity : AppCompatActivity() {
     private fun handleVoiceSelection(chosen: VoiceOption) {
         if (chosen.isNeuralPack && !chosen.isInstalled) {
             val spec = SherpaNeuralVoiceManager.findSpec(chosen.id) ?: return
+            val inFlightPct = SherpaNeuralVoiceManager.getActiveDownloadPercent(spec.packKey)
+            if (inFlightPct != null) {
+                pendingActivateVoiceId = spec.id
+                showOrAttachVoiceDownloadDialog(spec, inFlightPct)
+                return
+            }
             AlertDialog.Builder(this)
                 .setTitle("⬇ Tải Giọng AI Phòng Thu Offline")
                 .setMessage(
                     "${spec.title}\n\n" +
                         "• ${spec.subtitle}\n" +
-                        "• Dung lượng tải 1 lần duy nhất: ~${spec.approxMb} MB\n" +
-                        "• Sau khi tải xong sẽ chạy 100% Offline trên chip Xiaoxin 12.7 Pro, không tốn mạng, không giới hạn số trang!"
+                        "• Dung lượng tải 1 lần duy nhất: ~${spec.approxMb} MB (tự nối tiếp nếu mạng chập chờn)\n" +
+                        "• Bạn có thể bấm 'Chạy ngầm' để vừa đọc sách vừa tải — xong sẽ tự kích hoạt!"
                 )
                 .setPositiveButton("⬇ Tải ngay & Kích hoạt") { _, _ ->
                     downloadAndActivateNeuralVoice(spec)
@@ -1131,64 +1203,98 @@ class ReaderActivity : AppCompatActivity() {
     }
 
     private fun downloadAndActivateNeuralVoice(spec: com.xiaoxin.paperreader.audio.NeuralVoiceSpec) {
+        pendingActivateVoiceId = spec.id
+        showOrAttachVoiceDownloadDialog(spec, SherpaNeuralVoiceManager.getActiveDownloadPercent(spec.packKey) ?: 1)
+        SherpaNeuralVoiceManager.enqueueVoiceDownload(this, spec)
+    }
+
+    private fun showOrAttachVoiceDownloadDialog(spec: com.xiaoxin.paperreader.audio.NeuralVoiceSpec, initialPct: Int) {
+        runCatching { activeVoiceDownloadDialog?.let { if (it.isShowing) it.dismiss() } }
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(56, 36, 56, 28)
+            setPadding(56, 36, 56, 20)
         }
         val statusTv = TextView(this).apply {
-            text = "Đang kết nối máy chủ HuggingFace AI... 0%"
+            text = "Đang tải mô hình giọng Neural VITS 22kHz: $initialPct%"
             textSize = 14f
         }
         val bar = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
-            progress = 0
+            progress = initialPct
             setPadding(0, 24, 0, 8)
         }
         box.addView(statusTv)
         box.addView(bar)
 
+        trackingPackKey = spec.packKey
+        dialogProgressBar = bar
+        dialogStatusTv = statusTv
+
         val dlg = AlertDialog.Builder(this)
             .setTitle("⬇ Đang tải ${spec.shortBadge} (~${spec.approxMb} MB)")
             .setView(box)
-            .setCancelable(false)
+            .setCancelable(true)
+            .setPositiveButton("Chạy ngầm (Vừa đọc vừa tải)") { d, _ ->
+                d.dismiss()
+                Toast.makeText(
+                    this,
+                    "⏳ Đang tải ngầm ${spec.shortBadge}... tải xong sẽ tự động kích hoạt!",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            .setNegativeButton("✕ Hủy tải") { d, _ ->
+                SherpaNeuralVoiceManager.cancelVoiceDownload(spec.packKey)
+                pendingActivateVoiceId = null
+                d.dismiss()
+            }
             .create()
         activeVoiceDownloadDialog = dlg
         if (!isFinishing && !isDestroyed) {
             dlg.show()
         }
+    }
 
-        lifecycleScope.launch {
-            val ok = withContext(Dispatchers.IO) {
-                SherpaNeuralVoiceManager.downloadVoicePack(this@ReaderActivity, spec) { pct ->
-                    runOnUiThread {
-                        if (!isFinishing && !isDestroyed) {
-                            bar.progress = pct
-                            statusTv.text = if (pct < 99) {
-                                "Đang tải mô hình giọng Neural VITS 22kHz: $pct%"
-                            } else {
-                                "Đang giải nén bộ âm vị Tiếng Việt Offline..."
-                            }
-                        }
-                    }
-                }
-            }
-            runCatching { if (dlg.isShowing) dlg.dismiss() }
-            if (activeVoiceDownloadDialog === dlg) activeVoiceDownloadDialog = null
-            if (isFinishing || isDestroyed) return@launch
-            if (ok) {
-                Toast.makeText(
-                    this@ReaderActivity,
-                    "✓ Đã cài xong ${spec.shortBadge} — sẵn sàng nghe Offline trọn đời!",
-                    Toast.LENGTH_LONG
-                ).show()
-                activateChosenVoice(spec.id, spec.title)
+    override fun onVoiceDownloadProgress(packKey: String, specId: String, percent: Int) {
+        if (isFinishing || isDestroyed) return
+        if (trackingPackKey == packKey) {
+            dialogProgressBar?.progress = percent
+            dialogStatusTv?.text = if (percent < 98) {
+                "Đang tải mô hình giọng Neural VITS 22kHz: $percent% (Tự giữ tiến độ nếu mạng rớt)"
             } else {
-                Toast.makeText(
-                    this@ReaderActivity,
-                    "Tải mô hình giọng bị gián đoạn mạng, bạn hãy kiểm tra Wi-Fi và bấm thử lại nhé!",
-                    Toast.LENGTH_LONG
-                ).show()
+                "Đang xác thực & giải nén bộ âm vị Tiếng Việt Offline..."
             }
+        }
+        if (percent % 25 == 0 && activeVoiceDownloadDialog?.isShowing != true) {
+            binding.paperOverlay.showTransientHudPill("⏳ Tải giọng AI: $percent%")
+        }
+    }
+
+    override fun onVoiceDownloadFinished(
+        packKey: String,
+        spec: com.xiaoxin.paperreader.audio.NeuralVoiceSpec,
+        success: Boolean,
+        errorMsg: String?
+    ) {
+        if (isFinishing || isDestroyed) return
+        if (trackingPackKey == packKey) {
+            runCatching { activeVoiceDownloadDialog?.let { if (it.isShowing) it.dismiss() } }
+            activeVoiceDownloadDialog = null
+            dialogProgressBar = null
+            dialogStatusTv = null
+        }
+        if (success) {
+            val targetId = pendingActivateVoiceId?.takeIf {
+                SherpaNeuralVoiceManager.findSpec(it)?.packKey == packKey
+            } ?: spec.id
+            pendingActivateVoiceId = null
+            Toast.makeText(
+                this,
+                "✓ Đã cài xong ${spec.shortBadge} — sẵn sàng nghe Offline trọn đời!",
+                Toast.LENGTH_LONG
+            ).show()
+            activateChosenVoice(targetId, spec.title)
+        } else if (!errorMsg.isNullOrBlank()) {
+            Toast.makeText(this, errorMsg, Toast.LENGTH_LONG).show()
         }
     }
 

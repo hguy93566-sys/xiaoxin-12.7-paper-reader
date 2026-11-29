@@ -97,7 +97,12 @@ class LibraryRepository(private val context: Context) {
                             isFavorite = o.optBoolean("isFavorite", false),
                             wordCountEstimate = o.optInt("wordCountEstimate", 5000),
                             addedAt = o.optLong("addedAt", 0L),
-                            lastReadAt = o.optLong("lastReadAt", 0L)
+                            lastReadAt = o.optLong("lastReadAt", 0L),
+                            sourceUrl = o.optString("sourceUrl", ""),
+                            storeTitle = o.optString("storeTitle", ""),
+                            fileSignature = o.optString("fileSignature", "").ifBlank {
+                                computeFastFileSignature(File(path))
+                            }
                         )
                     )
                 }
@@ -105,10 +110,153 @@ class LibraryRepository(private val context: Context) {
             list
         }.getOrElse { ArrayList() }
 
-        memBooks = loaded
-        return loaded.sortedWith(
+        val deduped = deduplicateLoadedBooks(loaded)
+        memBooks = deduped
+        if (deduped.size != loaded.size) {
+            ioExecutor.execute { flushBooksToDisk(deduped) }
+        }
+        // Clean old temp download files asynchronously on cold load
+        ioExecutor.execute { cleanStaleTempFiles() }
+        return deduped.sortedWith(
             compareByDescending<BookItem> { it.lastReadAt }.thenByDescending { it.addedAt }
         )
+    }
+
+    private fun deduplicateLoadedBooks(rawList: List<BookItem>): MutableList<BookItem> {
+        if (rawList.size <= 1) return rawList.toMutableList()
+        // Sort so the copy with highest reading progress / most recent read wins!
+        val prioritized = rawList.sortedWith(
+            compareByDescending<BookItem> { it.progressPercent }
+                .thenByDescending { if (it.isFavorite) 1 else 0 }
+                .thenByDescending { it.lastReadAt }
+                .thenByDescending { it.addedAt }
+        )
+        val seenSigs = HashSet<String>()
+        val seenUrls = HashSet<String>()
+        val seenCanonical = HashSet<String>()
+        val kept = ArrayList<BookItem>(rawList.size)
+
+        for (b in prioritized) {
+            val sig = b.fileSignature
+            val url = b.sourceUrl.trim()
+            val cTitle = BookMemoryCache.canonicalBookKey(b.title)
+            val cStore = BookMemoryCache.canonicalBookKey(b.storeTitle)
+
+            val isDup = (sig.isNotBlank() && sig in seenSigs) ||
+                (url.isNotBlank() && url in seenUrls) ||
+                (cTitle.length >= 5 && cTitle in seenCanonical) ||
+                (cStore.length >= 5 && cStore in seenCanonical)
+
+            if (isDup && !b.id.startsWith("starter-")) {
+                ioExecutor.execute {
+                    runCatching { File(b.localFilePath).delete() }
+                    b.coverImagePath?.let { runCatching { File(it).delete() } }
+                }
+            } else {
+                if (sig.isNotBlank()) seenSigs.add(sig)
+                if (url.isNotBlank()) seenUrls.add(url)
+                if (cTitle.length >= 5) seenCanonical.add(cTitle)
+                if (cStore.length >= 5) seenCanonical.add(cStore)
+                kept.add(b)
+            }
+        }
+        return kept
+    }
+
+    private fun cleanStaleTempFiles() {
+        runCatching {
+            val cutoff = System.currentTimeMillis() - 45 * 60 * 1000L
+            File(context.cacheDir, "multi_downloads").listFiles()?.forEach { f ->
+                if (f.lastModified() < cutoff) f.delete()
+            }
+        }
+    }
+
+    data class InstalledLookupIndex(
+        private val bySourceUrl: Map<String, String>,
+        private val byCanonicalKey: Map<String, String>
+    ) {
+        fun findBookId(actionUrl: String, title: String): String? {
+            if (actionUrl.isNotBlank()) {
+                bySourceUrl[actionUrl.trim()]?.let { return it }
+                val urlSlug = actionUrl.substringBefore('?').trimEnd('/').substringAfterLast('/').substringBeforeLast('.')
+                val slugKey = BookMemoryCache.canonicalBookKey(urlSlug)
+                if (slugKey.length >= 6) {
+                    byCanonicalKey[slugKey]?.let { return it }
+                }
+            }
+            val titleKey = BookMemoryCache.canonicalBookKey(title)
+            if (titleKey.length >= 4) {
+                byCanonicalKey[titleKey]?.let { return it }
+            }
+            return null
+        }
+    }
+
+    fun buildInstalledLookupIndex(): InstalledLookupIndex {
+        val books = getBooks()
+        val urlMap = HashMap<String, String>(books.size * 2)
+        val canonMap = HashMap<String, String>(books.size * 3)
+        for (b in books) {
+            if (b.sourceUrl.isNotBlank()) {
+                urlMap[b.sourceUrl.trim()] = b.id
+            }
+            val k1 = BookMemoryCache.canonicalBookKey(b.title)
+            if (k1.length >= 4) canonMap.putIfAbsent(k1, b.id)
+            val k2 = BookMemoryCache.canonicalBookKey(b.storeTitle)
+            if (k2.length >= 4) canonMap.putIfAbsent(k2, b.id)
+        }
+        return InstalledLookupIndex(urlMap, canonMap)
+    }
+
+    fun findExistingBook(
+        sourceUrl: String = "",
+        candidateTitle: String = "",
+        candidateAltTitle: String = "",
+        fileSignature: String = ""
+    ): BookItem? {
+        val books = getBooks()
+        val cleanUrl = sourceUrl.trim()
+        val c1 = BookMemoryCache.canonicalBookKey(candidateTitle)
+        val c2 = BookMemoryCache.canonicalBookKey(candidateAltTitle)
+        val urlSlugKey = if (cleanUrl.isNotBlank()) {
+            BookMemoryCache.canonicalBookKey(
+                cleanUrl.substringBefore('?').trimEnd('/').substringAfterLast('/').substringBeforeLast('.')
+            )
+        } else ""
+
+        return books.firstOrNull { b ->
+            (cleanUrl.isNotBlank() && b.sourceUrl.equals(cleanUrl, ignoreCase = true)) ||
+                (fileSignature.isNotBlank() && b.fileSignature == fileSignature) ||
+                (c1.length >= 4 && (BookMemoryCache.canonicalBookKey(b.title) == c1 || BookMemoryCache.canonicalBookKey(b.storeTitle) == c1)) ||
+                (c2.length >= 4 && (BookMemoryCache.canonicalBookKey(b.title) == c2 || BookMemoryCache.canonicalBookKey(b.storeTitle) == c2)) ||
+                (urlSlugKey.length >= 6 && (BookMemoryCache.canonicalBookKey(b.title) == urlSlugKey || BookMemoryCache.canonicalBookKey(b.storeTitle) == urlSlugKey))
+        }
+    }
+
+    private fun computeFastFileSignature(file: File): String {
+        if (!file.exists() || file.length() <= 0L) return ""
+        return runCatching {
+            val len = file.length()
+            val md = java.security.MessageDigest.getInstance("SHA-1")
+            java.io.RandomAccessFile(file, "r").use { raf ->
+                val headBuf = ByteArray(minOf(16_384L, len).toInt())
+                raf.readFully(headBuf)
+                md.update(headBuf)
+                if (len > 32_768L) {
+                    raf.seek(len - 16_384L)
+                    val tailBuf = ByteArray(16_384)
+                    raf.readFully(tailBuf)
+                    md.update(tailBuf)
+                }
+            }
+            val digest = md.digest()
+            val hex = StringBuilder(20)
+            for (i in 0 until 8) {
+                hex.append(String.format(Locale.US, "%02x", digest[i]))
+            }
+            "${len}_$hex"
+        }.getOrDefault("")
     }
 
     fun getBookById(id: String): BookItem? = getBooks().firstOrNull { it.id == id }
@@ -144,6 +292,9 @@ class LibraryRepository(private val context: Context) {
                         put("wordCountEstimate", b.wordCountEstimate)
                         put("addedAt", b.addedAt)
                         put("lastReadAt", b.lastReadAt)
+                        put("sourceUrl", b.sourceUrl)
+                        put("storeTitle", b.storeTitle)
+                        put("fileSignature", b.fileSignature)
                     }
                 )
             }
@@ -252,9 +403,30 @@ class LibraryRepository(private val context: Context) {
         tempFile: File,
         extHint: String,
         fallbackTitle: String,
-        fallbackAuthor: String
+        fallbackAuthor: String,
+        sourceUrl: String = "",
+        storeTitle: String = fallbackTitle
     ): BookItem? {
         if (!tempFile.exists() || tempFile.length() < 64L) return null
+        val incomingSig = computeFastFileSignature(tempFile)
+
+        // Check if already installed BEFORE copying or parsing -> never duplicate!
+        findExistingBook(
+            sourceUrl = sourceUrl,
+            candidateTitle = fallbackTitle,
+            candidateAltTitle = storeTitle,
+            fileSignature = incomingSig
+        )?.let { alreadyInstalled ->
+            runCatching { tempFile.delete() }
+            if (alreadyInstalled.sourceUrl.isBlank() && sourceUrl.isNotBlank()) {
+                val updatedList = getBooks().map {
+                    if (it.id == alreadyInstalled.id) it.copy(sourceUrl = sourceUrl, storeTitle = storeTitle) else it
+                }
+                saveBooks(updatedList, async = true)
+            }
+            return alreadyInstalled
+        }
+
         val format = when (extHint.lowercase()) {
             "epub" -> BookFormat.EPUB
             "pdf" -> BookFormat.PDF
@@ -288,23 +460,40 @@ class LibraryRepository(private val context: Context) {
             }
         }
 
-        val item = BookItem(
-            id = bookId,
-            title = title,
-            author = author,
-            format = format,
-            localFilePath = destFile.absolutePath,
-            coverColorHex = clothColors[Math.abs(bookId.hashCode()) % clothColors.size],
-            coverImagePath = coverPath,
-            totalPages = totalPages,
-            wordCountEstimate = wordEstimate,
-            addedAt = System.currentTimeMillis(),
-            lastReadAt = System.currentTimeMillis()
-        )
-        val current = getBooks().toMutableList()
-        current.add(0, item)
-        saveBooks(current, async = false)
-        return item
+        // Second check after reading internal EPUB <dc:title> in case title matched another existing book!
+        synchronized(lock) {
+            findExistingBook(
+                sourceUrl = sourceUrl,
+                candidateTitle = title,
+                candidateAltTitle = storeTitle,
+                fileSignature = incomingSig
+            )?.let { existingAfterMeta ->
+                runCatching { destFile.delete() }
+                coverPath?.let { runCatching { File(it).delete() } }
+                return existingAfterMeta
+            }
+
+            val item = BookItem(
+                id = bookId,
+                title = title,
+                author = author,
+                format = format,
+                localFilePath = destFile.absolutePath,
+                coverColorHex = clothColors[Math.abs(bookId.hashCode()) % clothColors.size],
+                coverImagePath = coverPath,
+                totalPages = totalPages,
+                wordCountEstimate = wordEstimate,
+                addedAt = System.currentTimeMillis(),
+                lastReadAt = System.currentTimeMillis(),
+                sourceUrl = sourceUrl.trim(),
+                storeTitle = storeTitle.trim(),
+                fileSignature = incomingSig
+            )
+            val current = getBooks().toMutableList()
+            current.add(0, item)
+            saveBooks(current, async = false)
+            return item
+        }
     }
 
     fun importFromUri(uri: Uri): BookItem? {
@@ -342,6 +531,13 @@ class LibraryRepository(private val context: Context) {
                 }
             }
         } ?: return null
+
+        val uriFileSig = computeFastFileSignature(destFile)
+        val rawTitleGuess = displayName.substringBeforeLast('.').replace('_', ' ').trim()
+        findExistingBook(candidateTitle = rawTitleGuess, fileSignature = uriFileSig)?.let { existing ->
+            runCatching { destFile.delete() }
+            return existing
+        }
 
         var title = displayName.substringBeforeLast('.').replace('_', ' ').trim()
             .ifBlank { "Sách chưa đặt tên" }
@@ -428,7 +624,9 @@ class LibraryRepository(private val context: Context) {
             totalPages = totalPages,
             wordCountEstimate = wordEstimate,
             addedAt = System.currentTimeMillis(),
-            lastReadAt = System.currentTimeMillis()
+            lastReadAt = System.currentTimeMillis(),
+            storeTitle = rawTitleGuess,
+            fileSignature = uriFileSig
         )
 
         val current = getBooks().toMutableList()

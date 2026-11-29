@@ -65,16 +65,18 @@ object BatchDownloadManager {
     fun enqueueBooks(context: Context, books: List<RemoteBookEntry>) {
         val appCtx = context.applicationContext
         val repo = LibraryRepository(appCtx)
-        val installedTitles = repo.getBooks()
-            .map { it.title.trim().lowercase(Locale.ROOT) }
-            .toHashSet()
+        val lookup = repo.buildInstalledLookupIndex()
 
         val existingQueuedUrls = queue.map { it.actionUrl }.toHashSet()
+        val seenInBatch = HashSet<String>()
         var added = 0
         for (b in books) {
-            if (b.title.trim().lowercase(Locale.ROOT) in installedTitles) continue
+            if (lookup.findBookId(b.actionUrl, b.title) != null) continue
             if (itemProgressMap.containsKey(b.actionUrl) || b.actionUrl in existingQueuedUrls) continue
+            val canon = com.xiaoxin.paperreader.storage.BookMemoryCache.canonicalBookKey(b.title)
+            if (canon.length >= 4 && !seenInBatch.add(canon)) continue
             queue.offer(b)
+            existingQueuedUrls.add(b.actionUrl)
             added++
         }
         if (added == 0) return
@@ -126,6 +128,18 @@ object BatchDownloadManager {
                 notifyItem(key, 1)
                 broadcastSnapshot()
 
+                // Double-check right before network download in case user already downloaded this book!
+                if (repo.findExistingBook(sourceUrl = next.actionUrl, candidateTitle = next.title) != null) {
+                    itemProgressMap.remove(key)
+                    notifyItem(key, null)
+                    completedCount.incrementAndGet()
+                    mainHandler.post {
+                        listeners.forEach { it.onBookImported(next.title) }
+                    }
+                    broadcastSnapshot()
+                    continue
+                }
+
                 val payload = runCatching {
                     MultiSourceProviders.downloadBookToTemp(
                         context = appCtx,
@@ -143,7 +157,9 @@ object BatchDownloadManager {
                         tempFile = payload.file,
                         extHint = payload.ext,
                         fallbackTitle = payload.resolvedTitle,
-                        fallbackAuthor = payload.resolvedAuthor
+                        fallbackAuthor = payload.resolvedAuthor,
+                        sourceUrl = next.actionUrl,
+                        storeTitle = next.title
                     )
                 } else null
 
@@ -153,7 +169,7 @@ object BatchDownloadManager {
                 if (imported != null) {
                     completedCount.incrementAndGet()
                     mainHandler.post {
-                        listeners.forEach { it.onBookImported(imported.title) }
+                        listeners.forEach { it.onBookImported(next.title) }
                     }
                 } else {
                     failedCount.incrementAndGet()

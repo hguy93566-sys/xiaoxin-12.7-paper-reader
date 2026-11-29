@@ -145,6 +145,35 @@ object BookMemoryCache {
     }
 
     /**
+     * Canonical comparison key for deduplicating books across different sources/filenames:
+     * strips Vietnamese tones, removes "[full]", "(dịch)", punctuation & spaces.
+     */
+    fun canonicalBookKey(rawTitle: String): String {
+        if (rawTitle.isBlank()) return ""
+        val folded = fastFoldVietnamese(rawTitle)
+            .replace("[full]", "")
+            .replace("(full)", "")
+            .replace("tron bo", "")
+            .replace("_dich_", "")
+            .replace("(dich)", "")
+        val sb = StringBuilder(folded.length)
+        for (ch in folded) {
+            if (ch in 'a'..'z' || ch in '0'..'9') {
+                sb.append(ch)
+            }
+        }
+        return sb.toString()
+    }
+
+    fun trimMemory(level: Int) {
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+        ) {
+            coverCache.trimToSize(coverCache.maxSize() / 2)
+            parsedBookCache.trimToSize(2)
+        }
+    }
+    /**
      * Unlocks native 144Hz refresh mode on Lenovo Xiaoxin Pad Pro 12.7 (ZUI / Android 14)
      * for ultra-fluid scrolling in Bookshelf and Multi-Source Store.
      */

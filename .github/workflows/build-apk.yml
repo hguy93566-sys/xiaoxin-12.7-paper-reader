@@ -84,19 +84,17 @@ jobs:
       - name: Publish GitHub Release with Direct APK Download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v5.1.${{ github.run_number }}
-          name: "Giấy Mực 12.7 Pro - Bản Siêu Ổn Định & Kho Sách Sạch 100% v5.1 (#${{ github.run_number }})"
+          tag_name: v5.2.${{ github.run_number }}
+          name: "Giấy Mực 12.7 Pro - Chống Trùng Sách Tuyệt Đối & Tải Giọng AI Bất Tử v5.2 (#${{ github.run_number }})"
           body: |
-            ### 🛡 Giấy Mực 12.7 (v5.1) — Bản Rà Quét Chống Crash Toàn Diện & Chuẩn Hóa 100% Link Kho Sách
+            ### 💎 Giấy Mực 12.7 (v5.2) — Chống Tải Trùng 4 Lớp, Tải Giọng AI Bất Tử Chạy Ngầm & Tối Ưu Toàn Diện
             
             **Tải trực tiếp file `XiaoxinPaperReader-12.7Pro.apk` ở mục Assets bên dưới (cài đè giữ nguyên 100% sách & tiến độ đọc).**
             
-            #### Nâng cấp & rà quét độ ổn định trong v5.1:
-            - **Loại bỏ triệt để kho/link hỏng**: Gỡ bỏ nguồn Gutenberg (`gutendex.com` bị nghẽn mạng tại VN), chuyển toàn bộ **451 bộ UTEBook** sang danh mục Offline tích hợp sẵn tải trực tiếp qua GitHub CDN (không bao giờ dính lỗi giới hạn 403), lọc sạch các trang giới thiệu không phải sách trên Dilib.vn và khóa kiểm tra chữ ký nhị phân `EPUB/PDF` thật cho 100% file tải về.
-            - **Gia cố chống văng ứng dụng (Zero-Crash Hardening)**:
-              - Kiểm tra toàn vẹn metadata mô hình `.onnx` trước khi nạp vào nhân C++ `Sherpa-ONNX` (ngăn lỗi native `exit(-1)` nếu mạng rớt giữa chừng).
-              - Đọc luồng từng dòng 64KB cho file `.TXT` khổng lồ (không bao giờ tràn RAM `OutOfMemoryError` với tiểu thuyết 3.000 chương).
-              - Bọc an toàn `PdfRenderer` với file PDF đặt mật khẩu/lỗi, dọn dẹp `WebView` & `AlertDialog` đúng vòng đời Activity và chuẩn hóa thông báo phát nền Android 14 (`PendingIntent.getBroadcast`).
+            #### Nâng cấp mới trong v5.2:
+            - **Chống Tải Lại Sách Tuyệt Đối 4 Lớp (`LibraryRepository`, `BatchDownloadManager`, `OnlineStoreActivity`)**: Tự nhận diện mọi cuốn đã tải theo URL nguồn, chữ ký nhị phân SHA-1, tiêu đề ngoài kho và tên chuẩn hóa không dấu (kể cả sách tải từ các bản cũ). Sách đã có sẽ hiện `✓ Đã tải • Đọc →` mở đọc ngay tức thì, không bao giờ tải lại và tự động gộp dọn bản trùng.
+            - **Trình Tải Giọng AI Chạy Nền Bất Tử (`SherpaNeuralVoiceManager`)**: Hỗ trợ bấm **"Chạy ngầm (Vừa đọc vừa tải)"**, tự động thử lại 4 lần kèm **`HTTP Range 206` nối tiếp phần đang tải dở** nếu rớt Wi-Fi, kiểm tra dung lượng trống & toàn vẹn nhị phân trước khi nạp vào nhân C++ — tuyệt đối không bao giờ văng app.
+            - **Tối Ưu Tổng Thể Cực Đại**: Giải quyết triệt để liên kết CSS/ảnh không phân biệt hoa thường trong sách EPUB, tự động thu gọn bộ đệm RAM theo áp lực hệ thống (`onTrimMemory`) và tự dọn rác thư mục tạm.
           files: XiaoxinPaperReader-12.7Pro.apk
           draft: false
           prerelease: false

@@ -1,6 +1,8 @@
 package com.xiaoxin.paperreader.audio
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
@@ -12,8 +14,12 @@ import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.Executors
 import java.util.zip.ZipInputStream
 import kotlin.math.PI
 import kotlin.math.cos
@@ -40,6 +46,11 @@ data class SynthesizedPcm(
 )
 
 object SherpaNeuralVoiceManager {
+
+    interface VoiceDownloadListener {
+        fun onVoiceDownloadProgress(packKey: String, specId: String, percent: Int)
+        fun onVoiceDownloadFinished(packKey: String, spec: NeuralVoiceSpec, success: Boolean, errorMsg: String?)
+    }
 
     private const val HF_PIPER_BASE = "https://huggingface.co/nmh19xx/mhtools-piper-voices/resolve/main"
     private const val HF_CSA_BASE = "https://huggingface.co/CakeByVPBank/piper-pgl-v4-vi_VN-version39_epoch39/resolve/main"
@@ -103,7 +114,7 @@ object SherpaNeuralVoiceManager {
             shortBadge = "🎙 AI Adam (Nam)",
             subtitle = "Giọng nam dày & sâu • Đỉnh cao Tiên Hiệp, Huyền Huyễn, Trinh Thám",
             onnxUrl = "$HF_PIPER_BASE/adam.onnx",
-            jsonUrl = "$HF_PIPER_BASE/adam.onnx.json",
+            jsonUrl = "$HF_PIPER_BASE/adam.json".replace("adam.json", "adam.onnx.json"),
             approxMb = 61
         ),
         NeuralVoiceSpec(
@@ -204,9 +215,32 @@ object SherpaNeuralVoiceManager {
         )
     )
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val voiceDownloadExecutor = Executors.newSingleThreadExecutor()
+    private val activeDownloadProgress = ConcurrentHashMap<String, Int>()
+    private val cancelledPacks = ConcurrentHashMap.newKeySet<String>()
+    private val listeners = ConcurrentLinkedQueue<VoiceDownloadListener>()
+
     private val engineLock = Any()
+    private val espeakLock = Any()
+
+    @Volatile
+    private var nativeLibChecked = false
+    @Volatile
+    private var nativeLibAvailable = false
+
     private var loadedPackKey: String? = null
     private var activeOfflineTts: OfflineTts? = null
+
+    fun addDownloadListener(l: VoiceDownloadListener) {
+        if (!listeners.contains(l)) listeners.add(l)
+    }
+
+    fun removeDownloadListener(l: VoiceDownloadListener) {
+        listeners.remove(l)
+    }
+
+    fun getActiveDownloadPercent(packKey: String): Int? = activeDownloadProgress[packKey]
 
     fun findSpec(voiceId: String): NeuralVoiceSpec? =
         VOICE_CATALOG.firstOrNull { it.id == voiceId }
@@ -221,35 +255,123 @@ object SherpaNeuralVoiceManager {
         val dir = packDir(context, spec.packKey)
         val onnx = File(dir, "model.onnx")
         val tokens = File(dir, "tokens.txt")
-        return onnx.exists() && onnx.length() > 5_000_000L && tokens.exists() && tokens.length() > 100L
+        return onnx.exists() && onnx.length() > 10_000_000L && tokens.exists() && tokens.length() > 150L
     }
 
-    fun deletePack(context: Context, spec: NeuralVoiceSpec) {
+    private fun ensureNativeJniAvailable(): Boolean {
+        if (nativeLibChecked) return nativeLibAvailable
         synchronized(engineLock) {
-            if (loadedPackKey == spec.packKey) {
-                runCatching { activeOfflineTts?.free() }
-                activeOfflineTts = null
-                loadedPackKey = null
+            if (nativeLibChecked) return nativeLibAvailable
+            nativeLibAvailable = try {
+                System.loadLibrary("onnxruntime")
+                System.loadLibrary("sherpa-onnx-jni")
+                true
+            } catch (_: Throwable) {
+                try {
+                    System.loadLibrary("sherpa-onnx-jni")
+                    true
+                } catch (_: Throwable) {
+                    false
+                }
+            }
+            nativeLibChecked = true
+            return nativeLibAvailable
+        }
+    }
+
+    fun cancelVoiceDownload(packKey: String) {
+        cancelledPacks.add(packKey)
+        activeDownloadProgress.remove(packKey)
+    }
+
+    /**
+     * Process-wide non-crashing background downloader with 4x auto-retry & HTTP Range resume!
+     * Survives Activity rotation, backgrounding, or closing the dialog.
+     */
+    fun enqueueVoiceDownload(context: Context, spec: NeuralVoiceSpec) {
+        val appCtx = context.applicationContext
+        if (isPackInstalled(appCtx, spec)) {
+            notifyFinished(spec.packKey, spec, true, null)
+            return
+        }
+        if (activeDownloadProgress.containsKey(spec.packKey)) {
+            // Already downloading in background — just broadcast current progress!
+            val cur = activeDownloadProgress[spec.packKey] ?: 1
+            notifyProgress(spec.packKey, spec.id, cur)
+            return
+        }
+
+        cancelledPacks.remove(spec.packKey)
+        activeDownloadProgress[spec.packKey] = 1
+        notifyProgress(spec.packKey, spec.id, 1)
+
+        voiceDownloadExecutor.execute {
+            try {
+                // Verify sufficient free disk space (> 140 MB) before downloading
+                if (appCtx.filesDir.usableSpace < 140L * 1024L * 1024L) {
+                    activeDownloadProgress.remove(spec.packKey)
+                    notifyFinished(spec.packKey, spec, false, "Bộ nhớ máy còn trống quá ít (<140MB).")
+                    return@execute
+                }
+
+                val ok = downloadVoicePackInternal(appCtx, spec) { pct ->
+                    activeDownloadProgress[spec.packKey] = pct
+                    notifyProgress(spec.packKey, spec.id, pct)
+                }
+                activeDownloadProgress.remove(spec.packKey)
+                if (cancelledPacks.remove(spec.packKey)) {
+                    notifyFinished(spec.packKey, spec, false, "Đã hủy tải giọng đọc.")
+                } else if (ok) {
+                    notifyFinished(spec.packKey, spec, true, null)
+                } else {
+                    notifyFinished(
+                        spec.packKey,
+                        spec,
+                        false,
+                        "Mạng không ổn định khi tải mô hình AI (hãy bấm lại để tự tải nối tiếp phần còn thiếu!)."
+                    )
+                }
+            } catch (t: Throwable) {
+                activeDownloadProgress.remove(spec.packKey)
+                notifyFinished(spec.packKey, spec, false, "Không thể tải giọng lúc này, vui lòng thử lại.")
             }
         }
-        runCatching { packDir(context, spec.packKey).deleteRecursively() }
     }
 
-    fun ensureEspeakDataExtracted(context: Context): File? {
+    private fun notifyProgress(packKey: String, specId: String, pct: Int) {
+        mainHandler.post {
+            listeners.forEach { l ->
+                runCatching { l.onVoiceDownloadProgress(packKey, specId, pct) }
+            }
+        }
+    }
+
+    private fun notifyFinished(packKey: String, spec: NeuralVoiceSpec, ok: Boolean, err: String?) {
+        mainHandler.post {
+            listeners.forEach { l ->
+                runCatching { l.onVoiceDownloadFinished(packKey, spec, ok, err) }
+            }
+        }
+    }
+
+    fun ensureEspeakDataExtracted(context: Context): File? = synchronized(espeakLock) {
         val baseDir = File(context.filesDir, "sherpa_espeak")
         val espeakDir = File(baseDir, "espeak-ng-data")
-        val marker = File(espeakDir, "phontab")
-        if (marker.exists() && marker.length() > 64L) return espeakDir
+        val requiredFiles = listOf("phontab", "phonindex", "phondata", "intonations", "vi_dict")
+        if (requiredFiles.all { File(espeakDir, it).let { f -> f.exists() && f.length() > 32L } }) {
+            return espeakDir
+        }
 
-        return runCatching {
-            baseDir.mkdirs()
-            val canonicalBase = baseDir.canonicalPath + File.separator
+        return try {
+            val tempBase = File(context.filesDir, "sherpa_espeak_tmp_${System.nanoTime()}")
+            tempBase.mkdirs()
+            val canonicalBase = tempBase.canonicalPath + File.separator
             val buf = ByteArray(65_536)
             context.assets.open("espeak_ng_data.zip").use { rawIn ->
                 ZipInputStream(BufferedInputStream(rawIn, 65_536)).use { zis ->
                     var entry = zis.nextEntry
                     while (entry != null) {
-                        val outFile = File(baseDir, entry.name)
+                        val outFile = File(tempBase, entry.name)
                         if (outFile.canonicalPath.startsWith(canonicalBase)) {
                             if (entry.isDirectory) {
                                 outFile.mkdirs()
@@ -268,11 +390,18 @@ object SherpaNeuralVoiceManager {
                     }
                 }
             }
-            if (marker.exists()) espeakDir else null
-        }.getOrNull()
+            baseDir.deleteRecursively()
+            if (!tempBase.renameTo(baseDir)) {
+                tempBase.copyRecursively(baseDir, overwrite = true)
+                tempBase.deleteRecursively()
+            }
+            if (requiredFiles.all { File(espeakDir, it).exists() }) espeakDir else null
+        } catch (_: Throwable) {
+            null
+        }
     }
 
-    fun downloadVoicePack(
+    private fun downloadVoicePackInternal(
         context: Context,
         spec: NeuralVoiceSpec,
         onProgressPercent: (Int) -> Unit
@@ -282,110 +411,206 @@ object SherpaNeuralVoiceManager {
             return true
         }
         val dir = packDir(context, spec.packKey).apply { mkdirs() }
-        val tmpJson = File(dir, "model.onnx.json.tmp")
+        val partJson = File(dir, "model.onnx.json.part")
         val finalJson = File(dir, "model.onnx.json")
-        val tmpOnnx = File(dir, "model.onnx.tmp")
+        val partOnnx = File(dir, "model.onnx.part")
         val finalOnnx = File(dir, "model.onnx")
         val tokensFile = File(dir, "tokens.txt")
 
-        return runCatching {
+        return try {
             onProgressPercent(2)
-            if (!downloadFile(spec.jsonUrl, tmpJson, null)) return false
-            tmpJson.copyTo(finalJson, overwrite = true)
-            tmpJson.delete()
+            if (!finalJson.exists() || finalJson.length() < 100L) {
+                if (!downloadFileResumable(spec.packKey, spec.jsonUrl, partJson, minExpectedBytes = 100L, onPercent = null)) {
+                    partJson.delete()
+                    return false
+                }
+                if (finalJson.exists()) finalJson.delete()
+                if (!partJson.renameTo(finalJson)) {
+                    partJson.copyTo(finalJson, overwrite = true)
+                    partJson.delete()
+                }
+            }
 
-            if (!generateTokensTxt(finalJson, tokensFile)) return false
+            if (!generateTokensTxt(finalJson, tokensFile)) {
+                finalJson.delete()
+                tokensFile.delete()
+                return false
+            }
             onProgressPercent(5)
 
-            val ok = downloadFile(spec.onnxUrl, tmpOnnx) { dlPct ->
-                onProgressPercent((5 + (dlPct * 0.93f).roundToInt()).coerceIn(5, 98))
+            // Download ONNX with 4x auto-retry & HTTP Range resume if connection drops!
+            val okOnnx = downloadFileResumable(
+                packKey = spec.packKey,
+                urlStr = spec.onnxUrl,
+                partFile = partOnnx,
+                minExpectedBytes = 15_000_000L
+            ) { dlPct ->
+                onProgressPercent((5 + (dlPct * 0.92f).roundToInt()).coerceIn(5, 97))
             }
-            if (!ok || tmpOnnx.length() < 5_000_000L) {
-                tmpOnnx.delete()
+            if (!okOnnx || cancelledPacks.contains(spec.packKey)) {
+                if (cancelledPacks.contains(spec.packKey)) {
+                    partOnnx.delete()
+                }
                 return false
+            }
+
+            // Copy/move completed .part to staging before injecting metadata so .part stays clean
+            val stagedOnnx = File(dir, "model.onnx.staged")
+            if (stagedOnnx.exists()) stagedOnnx.delete()
+            if (!partOnnx.renameTo(stagedOnnx)) {
+                partOnnx.copyTo(stagedOnnx, overwrite = true)
+                partOnnx.delete()
             }
 
             if (spec.injectSherpaMeta) {
                 appendSherpaPiperProtobufMeta(
-                    onnxFile = tmpOnnx,
+                    onnxFile = stagedOnnx,
                     numSpeakers = spec.numSpeakersInPack,
                     sampleRate = spec.sampleRate
                 )
             }
 
-            if (finalOnnx.exists()) finalOnnx.delete()
-            if (!tmpOnnx.renameTo(finalOnnx)) {
-                tmpOnnx.copyTo(finalOnnx, overwrite = true)
-                tmpOnnx.delete()
+            if (!verifyOnnxModelHasSherpaMeta(stagedOnnx)) {
+                stagedOnnx.delete()
+                return false
             }
 
-            ensureEspeakDataExtracted(context)
+            synchronized(engineLock) {
+                if (loadedPackKey == spec.packKey) {
+                    try { activeOfflineTts?.free() } catch (_: Throwable) {}
+                    activeOfflineTts = null
+                    loadedPackKey = null
+                }
+                if (finalOnnx.exists()) finalOnnx.delete()
+                if (!stagedOnnx.renameTo(finalOnnx)) {
+                    stagedOnnx.copyTo(finalOnnx, overwrite = true)
+                    stagedOnnx.delete()
+                }
+            }
+
+            if (ensureEspeakDataExtracted(context) == null) return false
             onProgressPercent(100)
             isPackInstalled(context, spec)
-        }.getOrElse {
-            tmpJson.delete()
-            tmpOnnx.delete()
+        } catch (_: Throwable) {
             false
         }
     }
 
-    private fun downloadFile(
+    /**
+     * Resilient downloader with 4 retries + HTTP Range (206 Partial Content) resume!
+     */
+    private fun downloadFileResumable(
+        packKey: String,
         urlStr: String,
-        dest: File,
+        partFile: File,
+        minExpectedBytes: Long,
         onPercent: ((Int) -> Unit)?
     ): Boolean {
-        var currentUrl = urlStr
-        var redirects = 0
-        while (redirects < 6) {
-            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = true
-                connectTimeout = 15_000
-                readTimeout = 45_000
-                setRequestProperty("User-Agent", "Mozilla/5.0 (Android 14; XiaoxinPadPro12.7)")
-            }
-            val code = conn.responseCode
-            if (code in 301..308) {
-                val loc = conn.getHeaderField("Location") ?: return false
-                currentUrl = if (loc.startsWith("http")) loc else URL(URL(currentUrl), loc).toString()
-                conn.disconnect()
-                redirects++
-                continue
-            }
-            if (code != 200) {
-                conn.disconnect()
-                return false
-            }
-            val totalLen = conn.contentLengthLong
-            var downloaded = 0L
-            var lastReported = -1
-            val buf = ByteArray(65_536)
-            conn.inputStream.use { input ->
-                BufferedOutputStream(FileOutputStream(dest), 65_536).use { out ->
-                    var r: Int
-                    while (input.read(buf).also { r = it } != -1) {
-                        out.write(buf, 0, r)
-                        downloaded += r
-                        if (onPercent != null && totalLen > 0L) {
-                            val pct = ((downloaded * 100L) / totalLen).toInt().coerceIn(0, 100)
-                            if (pct != lastReported) {
-                                lastReported = pct
-                                onPercent(pct)
-                            }
+        var attempt = 0
+        while (attempt < 4 && !cancelledPacks.contains(packKey)) {
+            var conn: HttpURLConnection? = null
+            try {
+                val existingBytes = if (partFile.exists()) partFile.length() else 0L
+                var currentUrl = urlStr
+                var redirects = 0
+
+                while (redirects < 7) {
+                    val c = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                        instanceFollowRedirects = false // Handle cross-host HF -> CDN redirects explicitly & preserve Range!
+                        connectTimeout = 20_000
+                        readTimeout = 60_000
+                        setRequestProperty("User-Agent", "Mozilla/5.0 (Android 14; XiaoxinPadPro12.7)")
+                        setRequestProperty("Accept-Encoding", "identity")
+                        if (existingBytes > 0L) {
+                            setRequestProperty("Range", "bytes=$existingBytes-")
                         }
                     }
+                    val code = c.responseCode
+                    if (code in listOf(301, 302, 303, 307, 308)) {
+                        val loc = c.getHeaderField("Location")
+                        c.disconnect()
+                        if (loc.isNullOrBlank()) break
+                        currentUrl = if (loc.startsWith("http")) loc else URL(URL(currentUrl), loc).toString()
+                        redirects++
+                        continue
+                    }
+                    conn = c
+                    break
                 }
+
+                val activeConn = conn ?: throw RuntimeException("Redirect failed")
+                val code = activeConn.responseCode
+
+                // 416 = Range Not Satisfiable (already fully downloaded!)
+                if (code == 416 && existingBytes >= minExpectedBytes) {
+                    activeConn.disconnect()
+                    onPercent?.invoke(100)
+                    return true
+                }
+
+                if (code != 200 && code != 206) {
+                    activeConn.disconnect()
+                    attempt++
+                    Thread.sleep(1500L * attempt)
+                    continue
+                }
+
+                val isResuming = (code == 206 && existingBytes > 0L)
+                val startOffset = if (isResuming) existingBytes else 0L
+                val contentLen = activeConn.contentLengthLong
+                val expectedTotal = if (contentLen > 0L) startOffset + contentLen else -1L
+
+                var totalWritten = startOffset
+                var lastPct = -1
+                val buf = ByteArray(65_536)
+
+                activeConn.inputStream.use { input ->
+                    BufferedOutputStream(FileOutputStream(partFile, isResuming), 65_536).use { out ->
+                        var r: Int
+                        while (input.read(buf).also { r = it } != -1) {
+                            if (cancelledPacks.contains(packKey)) {
+                                out.flush()
+                                return false
+                            }
+                            out.write(buf, 0, r)
+                            totalWritten += r
+                            if (onPercent != null && expectedTotal > 0L) {
+                                val pct = ((totalWritten * 100L) / expectedTotal).toInt().coerceIn(0, 100)
+                                if (pct != lastPct) {
+                                    lastPct = pct
+                                    onPercent(pct)
+                                }
+                            }
+                        }
+                        out.flush()
+                    }
+                }
+                activeConn.disconnect()
+
+                val finalLen = partFile.length()
+                val exactMatch = (expectedTotal <= 0L || finalLen == expectedTotal)
+                if (exactMatch && finalLen >= minExpectedBytes) {
+                    return true
+                }
+            } catch (_: Throwable) {
+                runCatching { conn?.disconnect() }
             }
-            return dest.exists() && dest.length() > 32L
+
+            attempt++
+            if (attempt < 4 && !cancelledPacks.contains(packKey)) {
+                try { Thread.sleep(1500L * attempt) } catch (_: InterruptedException) { break }
+            }
         }
         return false
     }
 
     private fun generateTokensTxt(jsonFile: File, outTokens: File): Boolean {
-        return runCatching {
+        return try {
             val root = JSONObject(jsonFile.readText(Charsets.UTF_8))
             val mapObj = root.getJSONObject("phoneme_id_map")
             val seenCodepoints = HashSet<Int>()
             val sb = StringBuilder(2048)
+            var validLines = 0
             val keys = mapObj.keys()
             while (keys.hasNext()) {
                 val sym = keys.next()
@@ -397,16 +622,16 @@ object SherpaNeuralVoiceManager {
                 if (arr.length() == 0) continue
                 val id = arr.getInt(0)
                 sb.append(sym).append(' ').append(id).append('\n')
+                validLines++
             }
+            if (validLines < 80) return false
             outTokens.writeText(sb.toString(), Charsets.UTF_8)
-            outTokens.length() > 100L
-        }.getOrDefault(false)
+            outTokens.length() > 150L
+        } catch (_: Throwable) {
+            false
+        }
     }
 
-    /**
-     * Appends ONNX ModelProto.metadata_props (Protobuf field #14, wire tag 0x72)
-     * for raw Piper VITS models that weren't pre-tagged for Sherpa-ONNX.
-     */
     private fun appendSherpaPiperProtobufMeta(
         onnxFile: File,
         numSpeakers: Int,
@@ -426,12 +651,12 @@ object SherpaNeuralVoiceManager {
             val kb = k.toByteArray(Charsets.UTF_8)
             val vb = v.toByteArray(Charsets.UTF_8)
             val entryLen = 2 + kb.size + 2 + vb.size
-            baos.write(0x72) // field 14, length-delimited
+            baos.write(0x72)
             baos.write(entryLen)
-            baos.write(0x0A) // StringStringEntryProto.key (field 1)
+            baos.write(0x0A)
             baos.write(kb.size)
             baos.write(kb)
-            baos.write(0x12) // StringStringEntryProto.value (field 2)
+            baos.write(0x12)
             baos.write(vb.size)
             baos.write(vb)
         }
@@ -448,18 +673,24 @@ object SherpaNeuralVoiceManager {
         tonePreset: VoiceTonePreset
     ): SynthesizedPcm? {
         if (!isPackInstalled(context, spec)) return null
+        if (!ensureNativeJniAvailable()) return null
         val cleaned = preprocessVietnameseForStorytelling(rawSentence)
         if (cleaned.isBlank()) return null
 
         val generated = synchronized(engineLock) {
-            val tts = getOrCreateEngineLocked(context, spec) ?: return null
-            runCatching {
+            try {
+                val tts = getOrCreateEngineLocked(context, spec) ?: return null
                 tts.generate(
                     text = cleaned,
-                    sid = spec.speakerId,
+                    sid = spec.speakerId.coerceIn(0, (spec.numSpeakersInPack - 1).coerceAtLeast(0)),
                     speed = speed.coerceIn(0.6f, 2.2f)
                 )
-            }.getOrNull()
+            } catch (_: Throwable) {
+                try { activeOfflineTts?.free() } catch (_: Throwable) {}
+                activeOfflineTts = null
+                loadedPackKey = null
+                null
+            }
         } ?: return null
 
         val samples = generated.samples
@@ -474,7 +705,7 @@ object SherpaNeuralVoiceManager {
         if (loadedPackKey == spec.packKey && activeOfflineTts != null) {
             return activeOfflineTts
         }
-        runCatching { activeOfflineTts?.free() }
+        try { activeOfflineTts?.free() } catch (_: Throwable) {}
         activeOfflineTts = null
         loadedPackKey = null
 
@@ -482,15 +713,14 @@ object SherpaNeuralVoiceManager {
         val dir = packDir(context, spec.packKey)
         val onnxFile = File(dir, "model.onnx")
         val tokensFile = File(dir, "tokens.txt")
-        if (!onnxFile.exists() || !tokensFile.exists()) return null
+        if (!onnxFile.exists() || !tokensFile.exists() || tokensFile.length() < 150L) return null
 
-        // Pre-flight binary metadata check to prevent native C++ SHERPA_ONNX_EXIT(-1) on corrupted files!
         if (!verifyOnnxModelHasSherpaMeta(onnxFile)) {
             runCatching { dir.deleteRecursively() }
             return null
         }
 
-        return runCatching {
+        return try {
             val vits = OfflineTtsVitsModelConfig(
                 model = onnxFile.absolutePath,
                 tokens = tokensFile.absolutePath,
@@ -501,7 +731,7 @@ object SherpaNeuralVoiceManager {
             )
             val modelCfg = OfflineTtsModelConfig(
                 vits = vits,
-                numThreads = 4, // Optimal on Xiaoxin Pad Pro 12.7 performance cores
+                numThreads = 4,
                 debug = false,
                 provider = "cpu"
             )
@@ -514,13 +744,15 @@ object SherpaNeuralVoiceManager {
                 activeOfflineTts = engine
                 loadedPackKey = spec.packKey
             }
-        }.getOrNull()
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private fun verifyOnnxModelHasSherpaMeta(onnxFile: File): Boolean {
-        if (onnxFile.length() < 10_000_000L) return false
-        return runCatching {
-            java.io.RandomAccessFile(onnxFile, "r").use { raf ->
+        if (onnxFile.length() < 15_000_000L) return false
+        return try {
+            RandomAccessFile(onnxFile, "r").use { raf ->
                 val head = ByteArray(4)
                 if (raf.read(head) < 4 || head[0] != 0x08.toByte()) return@use false
                 val tailLen = minOf(8192L, onnxFile.length()).toInt()
@@ -533,7 +765,9 @@ object SherpaNeuralVoiceManager {
                     tailAscii.contains("language") &&
                     tailAscii.contains("piper")
             }
-        }.getOrDefault(false)
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     fun preprocessVietnameseForStorytelling(raw: String): String {
@@ -577,19 +811,16 @@ object SherpaNeuralVoiceManager {
             val shaped = when (preset) {
                 VoiceTonePreset.NATURAL -> x * 1.05f
                 VoiceTonePreset.WARM_RADIO -> {
-                    // Warm low-mid shelf + smooth high-frequency sibilance roll-off for late-night listening
                     lpPrev += 0.24f * (x - lpPrev)
                     (0.72f * x + 0.42f * lpPrev)
                 }
                 VoiceTonePreset.CLEAR_STUDIO -> {
-                    // Vocal presence & consonant clarity enhancer
                     val diff = x - prevIn
                     prevIn = x
                     (x * 1.04f + diff * 0.26f)
                 }
             }
 
-            // Anti-click cosine envelope at sentence boundaries
             var env = 1f
             if (i < fadeSamples) {
                 env = 0.5f * (1f - cos(PI * i / fadeSamples).toFloat())
@@ -599,7 +830,6 @@ object SherpaNeuralVoiceManager {
             }
 
             val v = shaped * env
-            // Soft saturation limiter so peaks never clip harshly
             val limited = when {
                 v > 0.96f -> 0.96f + 0.04f * ((v - 0.96f) / (1f + (v - 0.96f)))
                 v < -0.96f -> -0.96f + 0.04f * ((v + 0.96f) / (1f - (v + 0.96f)))
@@ -613,7 +843,7 @@ object SherpaNeuralVoiceManager {
 
     fun releaseActiveEngine() {
         synchronized(engineLock) {
-            runCatching { activeOfflineTts?.free() }
+            try { activeOfflineTts?.free() } catch (_: Throwable) {}
             activeOfflineTts = null
             loadedPackKey = null
         }
