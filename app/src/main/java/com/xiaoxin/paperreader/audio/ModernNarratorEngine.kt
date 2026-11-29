@@ -494,7 +494,7 @@ class ModernNarratorEngine(
             val samples = pcm.pcm16
             val sr = pcm.sampleRate
             val totalFrames = samples.size
-            if (totalFrames <= 0) return@execute
+            if (totalFrames <= 0) return@safeSubmit
 
             val minBufBytes = AudioTrack.getMinBufferSize(
                 sr,
@@ -520,7 +520,7 @@ class ModernNarratorEngine(
                     .setBufferSizeInBytes(minBufBytes * 2)
                     .setTransferMode(AudioTrack.MODE_STREAM)
                     .build()
-            }.getOrNull() ?: return@execute
+            }.getOrNull() ?: return@safeSubmit
 
             activeAudioTrack = track
             runCatching {
