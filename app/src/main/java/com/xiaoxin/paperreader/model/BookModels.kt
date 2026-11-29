@@ -3,7 +3,7 @@ package com.xiaoxin.paperreader.model
 import android.graphics.Color
 
 enum class BookFormat {
-    EPUB, PDF, TXT
+    EPUB, PDF, TXT, CBZ
 }
 
 data class BookItem(
@@ -18,6 +18,8 @@ data class BookItem(
     val currentPage: Int = 0,
     val totalPages: Int = 1,
     val progressPercent: Int = 0,
+    val isFavorite: Boolean = false,
+    val wordCountEstimate: Int = 6000,
     val addedAt: Long = System.currentTimeMillis(),
     val lastReadAt: Long = 0L
 )
@@ -36,6 +38,25 @@ data class BookmarkItem(
     val pageIndex: Int,
     val snippet: String,
     val createdAt: Long = System.currentTimeMillis()
+)
+
+data class HighlightNoteItem(
+    val id: String,
+    val bookId: String,
+    val chapterIndex: Int,
+    val pageIndex: Int,
+    val selectedText: String,
+    val noteText: String = "",
+    val colorHex: String = "#E6D98C",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+data class ReadingStats(
+    val todayMinutes: Int = 0,
+    val dailyGoalMinutes: Int = 30,
+    val streakDays: Int = 1,
+    val totalPagesTurned: Int = 0,
+    val totalMinutesRead: Int = 0
 )
 
 enum class PaperTheme(
@@ -149,10 +170,33 @@ enum class ReaderFont(val displayName: String, val cssFamily: String) {
     }
 }
 
+enum class PdfCropMode(val displayName: String) {
+    NONE("Nguyên bản (Không cắt)"),
+    MEDIUM("Cắt lề vừa (7%)"),
+    AUTO_TIGHT("Tự cắt sát lề trắng (KOReader)");
+
+    companion object {
+        fun fromName(name: String?): PdfCropMode =
+            entries.firstOrNull { it.name == name } ?: NONE
+    }
+}
+
+enum class FooterInfoMode(val displayName: String) {
+    PAGE_AND_CHAPTER("Số trang & Chương"),
+    TIME_LEFT_KINDLE("Thời gian đọc còn lại (Kindle)"),
+    MINIMAL("Tối giản");
+
+    companion object {
+        fun fromName(name: String?): FooterInfoMode =
+            entries.firstOrNull { it.name == name } ?: PAGE_AND_CHAPTER
+    }
+}
+
 data class ReaderSettings(
     val themeName: String = PaperTheme.CARTA_1200.name,
     val fontName: String = ReaderFont.SERIF_BOOK.name,
     val fontSizeSp: Int = 20,
+    val fontWeight: Int = 400, // 400=Thường, 500=Đậm vừa, 600=Đậm rõ (Kindle Bold)
     val lineHeight: Float = 1.72f,
     val marginLevel: Int = 2, // 1=Hẹp, 2=Vừa, 3=Rộng
     val grainIntensity: Int = 45, // 0..100
@@ -161,10 +205,22 @@ data class ReaderSettings(
     val spreadModeName: String = SpreadMode.AUTO_12_7.name,
     val einkRefreshName: String = EinkRefreshMode.EVERY_5_PAGES.name,
     val volumeKeyTurn: Boolean = true,
-    val justifyText: Boolean = true
+    val justifyText: Boolean = true,
+    val bionicReading: Boolean = false,
+    val readingRuler: Boolean = false,
+    val rulerYRatio: Float = 0.42f,
+    val edgeGestureEnabled: Boolean = true,
+    val autoTurnSeconds: Int = 0, // 0=Off, 15, 25, 40, 60
+    val pdfCropModeName: String = PdfCropMode.NONE.name,
+    val pdfContrastBoost: Float = 1.12f, // 1.0..1.8 (Boox NeoReader Ink Boost)
+    val mangaRtl: Boolean = false,
+    val footerModeName: String = FooterInfoMode.PAGE_AND_CHAPTER.name,
+    val ttsSpeed: Float = 1.0f
 ) {
     val theme: PaperTheme get() = PaperTheme.fromName(themeName)
     val font: ReaderFont get() = ReaderFont.fromName(fontName)
     val spreadMode: SpreadMode get() = SpreadMode.fromName(spreadModeName)
     val einkRefresh: EinkRefreshMode get() = EinkRefreshMode.fromName(einkRefreshName)
+    val pdfCropMode: PdfCropMode get() = PdfCropMode.fromName(pdfCropModeName)
+    val footerMode: FooterInfoMode get() = FooterInfoMode.fromName(footerModeName)
 }

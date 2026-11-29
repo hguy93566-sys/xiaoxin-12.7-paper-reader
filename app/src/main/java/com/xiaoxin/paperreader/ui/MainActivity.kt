@@ -22,6 +22,7 @@ import com.xiaoxin.paperreader.model.BookFormat
 import com.xiaoxin.paperreader.model.BookItem
 import com.xiaoxin.paperreader.model.PaperTheme
 import com.xiaoxin.paperreader.storage.LibraryRepository
+import com.xiaoxin.paperreader.storage.StarterBooks
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -35,6 +36,7 @@ class MainActivity : AppCompatActivity() {
 
     private var allBooks: List<BookItem> = emptyList()
     private var selectedFilter: BookFormat? = null
+    private var onlyFavorites: Boolean = false
     private var searchQuery: String = ""
 
     private val openDocumentLauncher = registerForActivityResult(
@@ -54,7 +56,6 @@ class MainActivity : AppCompatActivity() {
         setupGrid()
         setupActions()
 
-        // Handle "Open With" from Lenovo ZUI File Manager / Browser
         if (intent?.action == Intent.ACTION_VIEW && intent.data != null) {
             val incomingUri = intent.data!!
             intent.data = null
@@ -88,8 +89,8 @@ class MainActivity : AppCompatActivity() {
     private fun computeIdealColumns(): Int {
         val screenWidthDp = resources.configuration.screenWidthDp
         return when {
-            screenWidthDp >= 980 -> 5 // Xiaoxin Pad Pro 12.7 Landscape
-            screenWidthDp >= 720 -> 4 // Xiaoxin Pad Pro 12.7 Portrait / Large Window
+            screenWidthDp >= 980 -> 5
+            screenWidthDp >= 720 -> 4
             screenWidthDp >= 500 -> 3
             else -> 2
         }
@@ -101,11 +102,21 @@ class MainActivity : AppCompatActivity() {
                 arrayOf(
                     "application/epub+zip",
                     "application/pdf",
+                    "application/vnd.comicbook+zip",
+                    "application/x-cbz",
                     "text/plain",
                     "application/octet-stream",
                     "*/*"
                 )
             )
+        }
+
+        binding.btnReadingStats.setOnClickListener {
+            showReadingStatsDialog()
+        }
+
+        binding.btnClassicVault.setOnClickListener {
+            showClassicVaultDialog()
         }
 
         binding.btnQuickTheme.setOnClickListener {
@@ -118,9 +129,19 @@ class MainActivity : AppCompatActivity() {
             refreshLibraryUi()
         }
 
-        binding.btnFilterAll.setOnClickListener { setFormatFilter(null) }
+        binding.btnFilterAll.setOnClickListener {
+            onlyFavorites = false
+            selectedFilter = null
+            applyFilterAndRender()
+        }
+        binding.btnFilterFav.setOnClickListener {
+            onlyFavorites = true
+            selectedFilter = null
+            applyFilterAndRender()
+        }
         binding.btnFilterEpub.setOnClickListener { setFormatFilter(BookFormat.EPUB) }
         binding.btnFilterPdf.setOnClickListener { setFormatFilter(BookFormat.PDF) }
+        binding.btnFilterCbz.setOnClickListener { setFormatFilter(BookFormat.CBZ) }
         binding.btnFilterTxt.setOnClickListener { setFormatFilter(BookFormat.TXT) }
 
         binding.etSearch.addTextChangedListener(object : TextWatcher {
@@ -134,6 +155,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setFormatFilter(format: BookFormat?) {
+        onlyFavorites = false
         selectedFilter = format
         applyFilterAndRender()
     }
@@ -141,8 +163,8 @@ class MainActivity : AppCompatActivity() {
     private fun refreshLibraryUi() {
         val settings = repository.getSettings()
         val theme = settings.theme
+        val stats = repository.getReadingStats()
 
-        // Apply E-Ink Paper Theme to System Bars & Bookshelf
         window.statusBarColor = theme.paperColor
         window.navigationBarColor = theme.paperColor
         WindowInsetsControllerCompat(window, window.decorView).apply {
@@ -154,6 +176,11 @@ class MainActivity : AppCompatActivity() {
         binding.tvAppHeaderTitle.setTextColor(theme.inkColor)
         binding.tvAppHeaderSubtitle.setTextColor(theme.mutedColor)
         binding.dividerTop.setBackgroundColor(theme.inkColor)
+
+        binding.btnReadingStats.text =
+            "🔥 ${stats.streakDays} ngày • ${stats.todayMinutes}/${stats.dailyGoalMinutes}p"
+        styleOutlineButton(binding.btnReadingStats, theme)
+        styleOutlineButton(binding.btnClassicVault, theme)
 
         binding.btnQuickTheme.text = "Giấy: ${theme.displayName}"
         styleOutlineButton(binding.btnQuickTheme, theme)
@@ -167,6 +194,9 @@ class MainActivity : AppCompatActivity() {
         binding.paperOverlay.grainIntensity = settings.grainIntensity
         binding.paperOverlay.warmLightIntensity = settings.warmLightIntensity
         binding.paperOverlay.showTwoPageSpine = false
+        binding.paperOverlay.showReadingRuler = false
+        binding.paperOverlay.bookProgressRatio = 0f
+        binding.paperOverlay.autoTurnProgressRatio = 0f
 
         allBooks = repository.getBooks()
         bindContinueReading(allBooks.firstOrNull(), theme)
@@ -188,8 +218,11 @@ class MainActivity : AppCompatActivity() {
         binding.tvContinueLabel.setTextColor(theme.mutedColor)
         binding.tvContinueTitle.text = recent.title
         binding.tvContinueTitle.setTextColor(theme.inkColor)
+
+        val estRemainMin = (((100 - recent.progressPercent) / 100f) * (recent.wordCountEstimate / 220f))
+            .toInt().coerceAtLeast(1)
         binding.tvContinueMeta.text =
-            "${recent.author.ifBlank { recent.format.name }} • Đã đọc ${recent.progressPercent}% (${recent.format.name})"
+            "${recent.author.ifBlank { recent.format.name }} • Đã đọc ${recent.progressPercent}% • Còn khoảng $estRemainMin phút (${recent.format.name})"
         binding.tvContinueMeta.setTextColor(theme.mutedColor)
         binding.progressContinue.progress = recent.progressPercent.coerceIn(2, 100)
         styleOutlineButton(binding.btnContinueNow, theme)
@@ -224,11 +257,12 @@ class MainActivity : AppCompatActivity() {
         updateFilterChipStyles(theme)
 
         val filtered = allBooks.filter { book ->
+            val matchFav = !onlyFavorites || book.isFavorite
             val matchFormat = selectedFilter == null || book.format == selectedFilter
             val matchSearch = searchQuery.isEmpty() ||
                 book.title.contains(searchQuery, ignoreCase = true) ||
                 book.author.contains(searchQuery, ignoreCase = true)
-            matchFormat && matchSearch
+            matchFav && matchFormat && matchSearch
         }
 
         adapter.submitList(filtered, theme)
@@ -237,14 +271,26 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateFilterChipStyles(theme: PaperTheme) {
+        if (!onlyFavorites && selectedFilter == null) {
+            styleSolidButton(binding.btnFilterAll, theme)
+        } else {
+            styleOutlineButton(binding.btnFilterAll, theme)
+        }
+
+        if (onlyFavorites) {
+            styleSolidButton(binding.btnFilterFav, theme)
+        } else {
+            styleOutlineButton(binding.btnFilterFav, theme)
+        }
+
         val map = listOf(
-            null to binding.btnFilterAll,
             BookFormat.EPUB to binding.btnFilterEpub,
             BookFormat.PDF to binding.btnFilterPdf,
+            BookFormat.CBZ to binding.btnFilterCbz,
             BookFormat.TXT to binding.btnFilterTxt
         )
         for ((fmt, tv) in map) {
-            if (selectedFilter == fmt) {
+            if (!onlyFavorites && selectedFilter == fmt) {
                 styleSolidButton(tv, theme)
             } else {
                 styleOutlineButton(tv, theme)
@@ -289,7 +335,7 @@ class MainActivity : AppCompatActivity() {
             } else {
                 Toast.makeText(
                     this@MainActivity,
-                    "Không thể đọc file này. Hãy chọn file EPUB, PDF hoặc TXT hợp lệ.",
+                    "Không thể đọc file này. Hãy chọn file EPUB, PDF, CBZ hoặc TXT hợp lệ.",
                     Toast.LENGTH_LONG
                 ).show()
             }
@@ -302,14 +348,66 @@ class MainActivity : AppCompatActivity() {
         }
         startActivity(intent)
         @Suppress("DEPRECATION")
-        overridePendingTransition(0, 0) // Instant E-Ink transition without LCD slide animation
+        overridePendingTransition(0, 0)
+    }
+
+    private fun showReadingStatsDialog() {
+        val stats = repository.getReadingStats()
+        val completedCount = allBooks.count { it.progressPercent >= 95 }
+        val message = """
+            • Hôm nay đã đọc: ${stats.todayMinutes} / ${stats.dailyGoalMinutes} phút
+            • Chuỗi ngày duy trì (Streak): ${stats.streakDays} ngày liên tiếp
+            • Tổng thời gian tích lũy: ${stats.totalMinutesRead} phút
+            • Tổng số trang giấy đã lật: ${stats.totalPagesTurned} trang
+            • Sách trong tủ: ${allBooks.size} cuốn (Đã hoàn thành: $completedCount)
+        """.trimIndent()
+
+        val goalChoices = intArrayOf(15, 30, 45, 60, 90)
+        AlertDialog.Builder(this)
+            .setTitle("📊 Thống Kê Đọc Sách (Reading Life)")
+            .setMessage(message)
+            .setNeutralButton("Đổi mục tiêu ngày") { _, _ ->
+                val labels = goalChoices.map { "$it phút / ngày" }.toTypedArray()
+                AlertDialog.Builder(this)
+                    .setTitle("Chọn mục tiêu đọc mỗi ngày")
+                    .setItems(labels) { _, idx ->
+                        repository.setDailyGoalMinutes(goalChoices[idx])
+                        refreshLibraryUi()
+                    }
+                    .show()
+            }
+            .setPositiveButton("Đóng", null)
+            .show()
+    }
+
+    private fun showClassicVaultDialog() {
+        val classics = StarterBooks.getExtraClassics()
+        val labels = classics.map { tpl ->
+            val installed = allBooks.any { it.id == tpl.id }
+            val tag = if (installed) "✓ Đã có" else "+ Thêm"
+            "[$tag] ${tpl.title} — ${tpl.author}"
+        }.toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle("📚 Kho Sách Kinh Điển Tích Hợp")
+            .setItems(labels) { _, which ->
+                val item = repository.addClassicTemplate(classics[which])
+                refreshLibraryUi()
+                openBook(item)
+            }
+            .setNegativeButton("Đóng", null)
+            .show()
     }
 
     private fun showBookOptionsDialog(book: BookItem) {
+        val favLabel = if (book.isFavorite) "☆ Bỏ khỏi mục Yêu thích" else "★ Đánh dấu Yêu thích"
+        val highlights = repository.getHighlights(book.id)
         val options = arrayOf(
-            "Mở đọc ngay",
-            "Đặt lại tiến độ về trang đầu",
-            "Xóa khỏi tủ sách"
+            "📖 Mở đọc ngay",
+            favLabel,
+            "🖍 Xem trích dẫn & ghi chú (${highlights.size})",
+            "↺ Đặt lại tiến độ về trang đầu",
+            "🗑 Xóa khỏi tủ sách"
         )
         AlertDialog.Builder(this)
             .setTitle(book.title)
@@ -317,11 +415,43 @@ class MainActivity : AppCompatActivity() {
                 when (which) {
                     0 -> openBook(book)
                     1 -> {
+                        val fav = repository.toggleFavorite(book.id)
+                        refreshLibraryUi()
+                        Toast.makeText(
+                            this,
+                            if (fav) "Đã thêm vào Yêu thích" else "Đã bỏ Yêu thích",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    2 -> {
+                        if (highlights.isEmpty()) {
+                            Toast.makeText(this, "Chưa có đoạn tô sáng hay ghi chú nào", Toast.LENGTH_SHORT).show()
+                        } else {
+                            val text = highlights.joinToString("\n\n──────────\n\n") { h ->
+                                val notePart = if (h.noteText.isNotBlank()) "\n📝 Ghi chú: ${h.noteText}" else ""
+                                "“${h.selectedText}”$notePart"
+                            }
+                            AlertDialog.Builder(this)
+                                .setTitle("Ghi chú: ${book.title}")
+                                .setMessage(text)
+                                .setNeutralButton("Chia sẻ / Xuất") { _, _ ->
+                                    val share = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_SUBJECT, "Trích dẫn sách: ${book.title}")
+                                        putExtra(Intent.EXTRA_TEXT, text)
+                                    }
+                                    startActivity(Intent.createChooser(share, "Xuất ghi chú sách"))
+                                }
+                                .setPositiveButton("Đóng", null)
+                                .show()
+                        }
+                    }
+                    3 -> {
                         repository.updateReadingProgress(book.id, 0, 0, book.totalPages, 0)
                         refreshLibraryUi()
                         Toast.makeText(this, "Đã đặt về trang đầu", Toast.LENGTH_SHORT).show()
                     }
-                    2 -> {
+                    4 -> {
                         repository.deleteBook(book.id)
                         refreshLibraryUi()
                         Toast.makeText(this, "Đã xóa khỏi tủ sách", Toast.LENGTH_SHORT).show()

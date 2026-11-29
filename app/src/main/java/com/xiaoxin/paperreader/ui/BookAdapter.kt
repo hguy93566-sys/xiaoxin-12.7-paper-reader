@@ -50,6 +50,7 @@ class BookAdapter(
             b.tvBookAuthor.text = item.author.ifBlank { "Không rõ tác giả" }
             b.tvBookAuthor.setTextColor(theme.mutedColor)
 
+            b.tvFavBadge.visibility = if (item.isFavorite) View.VISIBLE else View.GONE
             b.tvFormatBadge.text = item.format.name
             b.tvProgressBadge.text = if (item.lastReadAt > 0L && item.progressPercent > 0) {
                 "${item.progressPercent}%"

@@ -2,14 +2,22 @@ package com.xiaoxin.paperreader.ui
 
 import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.BatteryManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import android.view.ActionMode
 import android.view.GestureDetector
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -20,6 +28,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.EditText
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
@@ -34,7 +43,9 @@ import com.xiaoxin.paperreader.databinding.ActivityReaderBinding
 import com.xiaoxin.paperreader.model.BookFormat
 import com.xiaoxin.paperreader.model.BookItem
 import com.xiaoxin.paperreader.model.EinkRefreshMode
+import com.xiaoxin.paperreader.model.FooterInfoMode
 import com.xiaoxin.paperreader.model.PaperTheme
+import com.xiaoxin.paperreader.model.PdfCropMode
 import com.xiaoxin.paperreader.model.ReaderFont
 import com.xiaoxin.paperreader.model.ReaderSettings
 import com.xiaoxin.paperreader.model.SpreadMode
@@ -48,8 +59,10 @@ import com.xiaoxin.paperreader.ui.widget.PdfSpreadView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -79,7 +92,47 @@ class ReaderActivity : AppCompatActivity() {
     private var pendingTargetPage: Int = -1
     private var pendingAnchor: String = ""
 
+    private var currentSelectedText: String = ""
+    private var activeTabIndex: Int = 0 // 0=Paper, 1=Typography, 2=PDF/Manga
+
+    // Reading Session & Auto-Turn
+    private var sessionStartMs: Long = System.currentTimeMillis()
+    private var sessionPagesTurned: Int = 0
     private var pageTurnCounter: Int = 0
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var autoTurnElapsedMs: Long = 0L
+    private val autoTurnTickRunnable = object : Runnable {
+        override fun run() {
+            val sec = settings.autoTurnSeconds
+            if (sec > 0 && binding.hudContainer.visibility != View.VISIBLE && !isTtsPlaying) {
+                autoTurnElapsedMs += 250L
+                val totalMs = sec * 1000L
+                binding.paperOverlay.autoTurnProgressRatio =
+                    (autoTurnElapsedMs.toFloat() / totalMs).coerceIn(0f, 1f)
+                if (autoTurnElapsedMs >= totalMs) {
+                    autoTurnElapsedMs = 0L
+                    binding.paperOverlay.autoTurnProgressRatio = 0f
+                    turnNextPage()
+                }
+                mainHandler.postDelayed(this, 250L)
+            } else {
+                binding.paperOverlay.autoTurnProgressRatio = 0f
+            }
+        }
+    }
+
+    // Text-To-Speech (Audiobook mode)
+    private var tts: TextToSpeech? = null
+    private var isTtsReady: Boolean = false
+    private var isTtsPlaying: Boolean = false
+    private var ttsSentences: List<String> = emptyList()
+    private var ttsSentenceIndex: Int = 0
+
+    // Edge Slide Gesture tracking on WebView
+    private var activeEdgeSlide: Int = 0 // 0=none, 1=left, 2=right
+    private var lastEdgeTouchY: Float = 0f
+
     private var batteryPercent: Int = 100
     private val clockFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
 
@@ -113,6 +166,7 @@ class ReaderActivity : AppCompatActivity() {
         enterImmersiveReaderMode()
         setupWebView()
         setupPdfView()
+        setupSelectionAndTtsBars()
         setupHudControls()
         applySettingsToChrome()
         loadBookContent()
@@ -120,6 +174,8 @@ class ReaderActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        sessionStartMs = System.currentTimeMillis()
+        sessionPagesTurned = 0
         enterImmersiveReaderMode()
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_TIME_TICK)
@@ -127,19 +183,40 @@ class ReaderActivity : AppCompatActivity() {
         }
         registerReceiver(statusTickReceiver, filter)
         updateClockAndBatteryLabel()
+        restartAutoTurnTimer()
     }
 
     override fun onPause() {
         super.onPause()
+        mainHandler.removeCallbacks(autoTurnTickRunnable)
         runCatching { unregisterReceiver(statusTickReceiver) }
+        val elapsedSec = ((System.currentTimeMillis() - sessionStartMs) / 1000L).toInt()
+        repository.recordReadingSession(elapsedSec, sessionPagesTurned)
+        sessionPagesTurned = 0
         persistProgressNow()
+    }
+
+    override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
+        runCatching {
+            tts?.stop()
+            tts?.shutdown()
+        }
+        tts = null
+        super.onDestroy()
+    }
+
+    override fun onActionModeStarted(mode: ActionMode?) {
+        // Keep Android's native menu minimal so our E-Ink Selection Bar shines without overlap
+        mode?.menu?.clear()
+        super.onActionModeStarted(mode)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         val twoPage = isEffectiveTwoPageMode()
         binding.paperOverlay.showTwoPageSpine = twoPage
-        if (book?.format == BookFormat.PDF) {
+        if (isPagedGraphicFormat()) {
             binding.pdfSpreadView.twoPageMode = twoPage
         } else {
             binding.webViewReader.postDelayed({ repaginateCurrentWebChapter() }, 120L)
@@ -159,9 +236,15 @@ class ReaderActivity : AppCompatActivity() {
                 }
             }
         }
-        if (keyCode == KeyEvent.KEYCODE_BACK && binding.hudContainer.visibility == View.VISIBLE) {
-            hideHud()
-            return true
+        if (keyCode == KeyEvent.KEYCODE_BACK) {
+            if (currentSelectedText.isNotBlank()) {
+                clearWebSelection()
+                return true
+            }
+            if (binding.hudContainer.visibility == View.VISIBLE) {
+                hideHud()
+                return true
+            }
         }
         return super.onKeyDown(keyCode, event)
     }
@@ -172,6 +255,9 @@ class ReaderActivity : AppCompatActivity() {
         super.finish()
         overridePendingTransition(0, 0)
     }
+
+    private fun isPagedGraphicFormat(): Boolean =
+        book?.format == BookFormat.PDF || book?.format == BookFormat.CBZ
 
     private fun enterImmersiveReaderMode() {
         WindowCompat.setDecorFitsSystemWindows(window, true)
@@ -250,7 +336,23 @@ class ReaderActivity : AppCompatActivity() {
         val detector = GestureDetector(
             this,
             object : GestureDetector.SimpleOnGestureListener() {
-                override fun onDown(e: MotionEvent): Boolean = true
+                override fun onDown(e: MotionEvent): Boolean = false
+
+                override fun onScroll(
+                    e1: MotionEvent?,
+                    e2: MotionEvent,
+                    distanceX: Float,
+                    distanceY: Float
+                ): Boolean {
+                    if (settings.readingRuler && currentSelectedText.isBlank() && activeEdgeSlide == 0) {
+                        val rx = e2.x / wv.width.coerceAtLeast(1)
+                        if (rx in 0.22f..0.78f && abs(distanceY) > abs(distanceX)) {
+                            updateRulerPosition(e2.y / wv.height.coerceAtLeast(1))
+                            return true
+                        }
+                    }
+                    return false
+                }
 
                 override fun onFling(
                     e1: MotionEvent?,
@@ -258,7 +360,7 @@ class ReaderActivity : AppCompatActivity() {
                     velocityX: Float,
                     velocityY: Float
                 ): Boolean {
-                    if (e1 != null) {
+                    if (e1 != null && currentSelectedText.isBlank() && activeEdgeSlide == 0) {
                         val dx = e2.x - e1.x
                         val dy = e2.y - e1.y
                         if (abs(dx) > 85 && abs(dx) > abs(dy) * 1.25f) {
@@ -270,6 +372,10 @@ class ReaderActivity : AppCompatActivity() {
                 }
 
                 override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                    if (currentSelectedText.isNotBlank()) {
+                        clearWebSelection()
+                        return true
+                    }
                     val w = wv.width.toFloat().coerceAtLeast(1f)
                     val ratioX = e.x / w
                     when {
@@ -283,8 +389,43 @@ class ReaderActivity : AppCompatActivity() {
         )
 
         wv.setOnTouchListener { _, event ->
+            val w = wv.width.toFloat().coerceAtLeast(1f)
+            val h = wv.height.toFloat().coerceAtLeast(1f)
+
+            // Moon+ Reader Edge Vertical Slide (Left 5.5% = Brightness, Right 5.5% = WarmLight)
+            if (settings.edgeGestureEnabled && event.pointerCount == 1) {
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        val rx = event.x / w
+                        activeEdgeSlide = when {
+                            rx < 0.055f -> 1
+                            rx > 0.945f -> 2
+                            else -> 0
+                        }
+                        lastEdgeTouchY = event.y
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        if (activeEdgeSlide != 0) {
+                            val dy = lastEdgeTouchY - event.y
+                            if (abs(dy) > 4f) {
+                                lastEdgeTouchY = event.y
+                                handleEdgeVerticalSlide(
+                                    isLeftEdge = activeEdgeSlide == 1,
+                                    deltaRatioY = dy / (h * 0.65f)
+                                )
+                                return@setOnTouchListener true
+                            }
+                        }
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        activeEdgeSlide = 0
+                    }
+                }
+            }
+
             detector.onTouchEvent(event)
-            true
+            // Return false so WebView preserves native long-press text selection!
+            false
         }
     }
 
@@ -303,9 +444,308 @@ class ReaderActivity : AppCompatActivity() {
             }
 
             override fun onSpreadStepped() {
+                sessionPagesTurned++
+                autoTurnElapsedMs = 0L
                 maybeTriggerEinkRefresh()
             }
+
+            override fun onEdgeVerticalSlide(isLeftEdge: Boolean, deltaRatioY: Float) {
+                handleEdgeVerticalSlide(isLeftEdge, deltaRatioY)
+            }
+
+            override fun onRulerDrag(yRatio: Float) {
+                updateRulerPosition(yRatio)
+            }
         }
+    }
+
+    private fun handleEdgeVerticalSlide(isLeftEdge: Boolean, deltaRatioY: Float) {
+        if (isLeftEdge) {
+            val base = if (settings.screenBrightness < 0) 55 else settings.screenBrightness
+            val next = (base + (deltaRatioY * 100f).roundToInt()).coerceIn(5, 100)
+            settings = settings.copy(screenBrightness = next)
+            repository.saveSettings(settings)
+            applyWindowBrightness(next)
+            binding.seekBrightness.progress = next
+            binding.tvBrightnessLabel.text = "Độ sáng đèn nền: $next%"
+            binding.paperOverlay.showTransientHudPill("☀ Độ sáng màn hình: $next%")
+        } else {
+            val next = (settings.warmLightIntensity + (deltaRatioY * 80f).roundToInt()).coerceIn(0, 80)
+            settings = settings.copy(warmLightIntensity = next)
+            repository.saveSettings(settings)
+            binding.paperOverlay.warmLightIntensity = next
+            binding.seekWarmLight.progress = next
+            binding.tvWarmLabel.text = "Đèn vàng ấm (ComfortLight): $next%"
+            binding.paperOverlay.showTransientHudPill("🕯 Đèn vàng ấm: $next%")
+        }
+    }
+
+    private fun updateRulerPosition(yRatio: Float) {
+        val clamped = yRatio.coerceIn(0.12f, 0.88f)
+        settings = settings.copy(rulerYRatio = clamped)
+        repository.saveSettings(settings)
+        binding.paperOverlay.rulerYRatio = clamped
+    }
+
+    private fun setupSelectionAndTtsBars() {
+        binding.btnSelClose.setOnClickListener { clearWebSelection() }
+
+        binding.btnSelHighlight.setOnClickListener {
+            val currentBook = book ?: return@setOnClickListener
+            val text = currentSelectedText.trim()
+            if (text.isNotEmpty()) {
+                repository.addHighlightNote(
+                    bookId = currentBook.id,
+                    chapterIndex = currentChapterIndex,
+                    pageIndex = currentPageInChapter,
+                    selectedText = text,
+                    noteText = ""
+                )
+                clearWebSelection()
+                repaginateCurrentWebChapter()
+                Toast.makeText(this, "🖍 Đã tô sáng đoạn văn", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        binding.btnSelNote.setOnClickListener {
+            val currentBook = book ?: return@setOnClickListener
+            val text = currentSelectedText.trim()
+            if (text.isEmpty()) return@setOnClickListener
+
+            val input = EditText(this).apply {
+                hint = "Nhập suy nghĩ hoặc ghi chú của bạn..."
+                setPadding(42, 32, 42, 32)
+            }
+            AlertDialog.Builder(this)
+                .setTitle("📝 Ghi chú giấy dán (Sticky Note)")
+                .setMessage("“${text.take(160)}${if (text.length > 160) "..." else ""}”")
+                .setView(input)
+                .setPositiveButton("Lưu ghi chú") { _, _ ->
+                    val note = input.text?.toString()?.trim().orEmpty()
+                    repository.addHighlightNote(
+                        bookId = currentBook.id,
+                        chapterIndex = currentChapterIndex,
+                        pageIndex = currentPageInChapter,
+                        selectedText = text,
+                        noteText = note
+                    )
+                    clearWebSelection()
+                    repaginateCurrentWebChapter()
+                    Toast.makeText(this, "Đã lưu trích dẫn & ghi chú", Toast.LENGTH_SHORT).show()
+                }
+                .setNegativeButton("Hủy", null)
+                .show()
+        }
+
+        binding.btnSelLookup.setOnClickListener {
+            val text = currentSelectedText.trim()
+            if (text.isEmpty()) return@setOnClickListener
+            showLookupAndTranslateDialog(text)
+        }
+
+        binding.btnSelSpeak.setOnClickListener {
+            val text = currentSelectedText.trim()
+            if (text.isNotEmpty()) {
+                clearWebSelection()
+                speakTextList(listOf(text), autoNextChapter = false)
+            }
+        }
+
+        // TTS Mini-Bar Actions
+        binding.btnTtsSpeed.setOnClickListener {
+            val speeds = floatArrayOf(0.85f, 1.0f, 1.25f, 1.5f)
+            val idx = speeds.indexOfFirst { abs(it - settings.ttsSpeed) < 0.05f }
+            val nextSpeed = speeds[(idx + 1) % speeds.size]
+            settings = settings.copy(ttsSpeed = nextSpeed)
+            repository.saveSettings(settings)
+            tts?.setSpeechRate(nextSpeed)
+            binding.btnTtsSpeed.text = "${nextSpeed}x"
+            if (isTtsPlaying && ttsSentenceIndex in ttsSentences.indices) {
+                speakCurrentSentence(autoNextChapter = true)
+            }
+        }
+
+        binding.btnTtsPlayPause.setOnClickListener {
+            if (isTtsPlaying) {
+                isTtsPlaying = false
+                tts?.stop()
+                binding.btnTtsPlayPause.text = "▶ Tiếp"
+                binding.tvTtsStatus.text = "🎧 Đã tạm dừng đọc"
+            } else if (ttsSentences.isNotEmpty()) {
+                isTtsPlaying = true
+                binding.btnTtsPlayPause.text = "⏸ Dừng"
+                speakCurrentSentence(autoNextChapter = true)
+            }
+        }
+
+        binding.btnTtsStop.setOnClickListener {
+            stopTtsPlayback()
+        }
+    }
+
+    private fun clearWebSelection() {
+        currentSelectedText = ""
+        binding.selectionBar.visibility = View.GONE
+        binding.webViewReader.evaluateJavascript(
+            "window.getSelection && window.getSelection().removeAllRanges();",
+            null
+        )
+    }
+
+    private fun showLookupAndTranslateDialog(selected: String) {
+        val wordCount = selected.split(Regex("\\s+")).filter { it.isNotBlank() }.size
+        val charCount = selected.length
+        val actions = arrayOf(
+            "🌐 Dịch sang Tiếng Việt / Anh (Google Translate)",
+            "📚 Tra từ điển Wiktionary tiếng Việt",
+            "🔎 Tìm kiến thức trên Wikipedia",
+            "📋 Sao chép đoạn văn vào bộ nhớ tạm"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("📖 Tra cứu nhanh ($wordCount từ • $charCount ký tự)")
+            .setMessage("“${selected.take(240)}${if (selected.length > 240) "..." else ""}”")
+            .setItems(actions) { _, which ->
+                val encoded = URLEncoder.encode(selected.take(350), "UTF-8")
+                when (which) {
+                    0 -> openExternalUrl("https://translate.google.com/?sl=auto&tl=vi&text=$encoded&op=translate")
+                    1 -> openExternalUrl("https://vi.wiktionary.org/wiki/Special:Search?search=$encoded")
+                    2 -> openExternalUrl("https://vi.wikipedia.org/wiki/Special:Search?search=$encoded")
+                    3 -> {
+                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("Trích dẫn sách", selected))
+                        Toast.makeText(this, "Đã chép vào bộ nhớ tạm", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                clearWebSelection()
+            }
+            .setNegativeButton("Đóng", null)
+            .show()
+    }
+
+    private fun openExternalUrl(url: String) {
+        runCatching {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        }.onFailure {
+            Toast.makeText(this, "Không tìm thấy trình duyệt để mở liên kết", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    // --- Text-To-Speech Audiobook Engine ---
+    private fun startChapterTts() {
+        if (isPagedGraphicFormat()) {
+            Toast.makeText(
+                this,
+                "Đọc sách nói TTS hỗ trợ cho sách chữ EPUB và TXT.",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+        hideHud()
+        binding.webViewReader.evaluateJavascript(
+            "(function(){ var el = document.getElementById('pr-eink-columns') || document.body; return el ? el.innerText : ''; })();"
+        ) { rawJson ->
+            val rawText = runCatching {
+                JSONArray("[$rawJson]").getString(0)
+            }.getOrDefault("")
+
+            val sentences = rawText
+                .split(Regex("(?<=[.!?…\\n])\\s+"))
+                .map { it.trim() }
+                .filter { it.length >= 2 }
+                .flatMap { chunkLongSentence(it, 260) }
+
+            if (sentences.isEmpty()) {
+                Toast.makeText(this, "Chương này không có văn bản để đọc", Toast.LENGTH_SHORT).show()
+            } else {
+                speakTextList(sentences, autoNextChapter = true)
+            }
+        }
+    }
+
+    private fun chunkLongSentence(s: String, maxLen: Int): List<String> {
+        if (s.length <= maxLen) return listOf(s)
+        val out = mutableListOf<String>()
+        var idx = 0
+        while (idx < s.length) {
+            val end = (idx + maxLen).coerceAtMost(s.length)
+            out.add(s.substring(idx, end))
+            idx = end
+        }
+        return out
+    }
+
+    private fun speakTextList(sentences: List<String>, autoNextChapter: Boolean) {
+        ttsSentences = sentences
+        ttsSentenceIndex = 0
+        isTtsPlaying = true
+        binding.ttsMiniBar.visibility = View.VISIBLE
+        binding.btnTtsSpeed.text = "${settings.ttsSpeed}x"
+        binding.btnTtsPlayPause.text = "⏸ Dừng"
+        binding.tvTtsStatus.text = "🎧 Đang khởi động giọng đọc..."
+
+        if (tts == null) {
+            tts = TextToSpeech(this) { status ->
+                if (status == TextToSpeech.SUCCESS) {
+                    val viRes = tts?.setLanguage(Locale("vi", "VN"))
+                    if (viRes == TextToSpeech.LANG_MISSING_DATA || viRes == TextToSpeech.LANG_NOT_SUPPORTED) {
+                        tts?.language = Locale.getDefault()
+                    }
+                    tts?.setSpeechRate(settings.ttsSpeed)
+                    isTtsReady = true
+                    attachTtsListener(autoNextChapter)
+                    runOnUiThread { speakCurrentSentence(autoNextChapter) }
+                } else {
+                    runOnUiThread {
+                        Toast.makeText(
+                            this,
+                            "Máy chưa bật dịch vụ Giọng nói (Google TTS) trong Cài đặt Android.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        stopTtsPlayback()
+                    }
+                }
+            }
+        } else if (isTtsReady) {
+            tts?.setSpeechRate(settings.ttsSpeed)
+            attachTtsListener(autoNextChapter)
+            speakCurrentSentence(autoNextChapter)
+        }
+    }
+
+    private fun attachTtsListener(autoNextChapter: Boolean) {
+        tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) {}
+            override fun onDone(utteranceId: String?) {
+                runOnUiThread {
+                    if (!isTtsPlaying) return@runOnUiThread
+                    ttsSentenceIndex++
+                    if (ttsSentenceIndex < ttsSentences.size) {
+                        speakCurrentSentence(autoNextChapter)
+                    } else if (autoNextChapter && currentChapterIndex + 1 < totalChapterCount()) {
+                        openWebChapter(currentChapterIndex + 1, targetPage = 0)
+                        binding.webViewReader.postDelayed({ startChapterTts() }, 650L)
+                    } else {
+                        stopTtsPlayback()
+                    }
+                }
+            }
+            @Deprecated("Deprecated in Java")
+            override fun onError(utteranceId: String?) {}
+        })
+    }
+
+    private fun speakCurrentSentence(autoNextChapter: Boolean) {
+        if (!isTtsPlaying || ttsSentenceIndex !in ttsSentences.indices) return
+        val line = ttsSentences[ttsSentenceIndex]
+        binding.tvTtsStatus.text =
+            "🎧 (${ttsSentenceIndex + 1}/${ttsSentences.size}) ${line.take(42)}..."
+        tts?.speak(line, TextToSpeech.QUEUE_FLUSH, null, "utt_$ttsSentenceIndex")
+    }
+
+    private fun stopTtsPlayback() {
+        isTtsPlaying = false
+        tts?.stop()
+        binding.ttsMiniBar.visibility = View.GONE
     }
 
     private fun loadBookContent() {
@@ -323,28 +763,49 @@ class ReaderActivity : AppCompatActivity() {
         pendingTargetPage = currentBook.currentPage
 
         when (currentBook.format) {
-            BookFormat.PDF -> {
+            BookFormat.PDF, BookFormat.CBZ -> {
                 binding.webViewReader.visibility = View.GONE
                 binding.pdfSpreadView.visibility = View.VISIBLE
-                binding.tabTypography.visibility = View.GONE
-                binding.panelTypography.visibility = View.GONE
-                binding.panelPaperInk.visibility = View.VISIBLE
+                binding.btnTtsStart.visibility = View.GONE
+                binding.tabPdfTools.visibility = View.VISIBLE
+                binding.rowFonts.visibility = View.GONE
+                binding.rowSizeAndSpacing.visibility = View.GONE
+                binding.btnBionicToggle.visibility = View.GONE
+                binding.cbJustify.visibility = View.GONE
 
                 binding.pdfSpreadView.paperTheme = settings.theme
-                binding.pdfSpreadView.openFile(
-                    file = file,
-                    initialPage = currentBook.currentPage,
-                    twoPages = isEffectiveTwoPageMode()
-                )
-                tocList = (0 until binding.pdfSpreadView.totalPages step 10).map { p ->
+                binding.pdfSpreadView.cropMode = settings.pdfCropMode
+                binding.pdfSpreadView.contrastBoost = settings.pdfContrastBoost
+                binding.pdfSpreadView.mangaRtl = settings.mangaRtl
+                binding.pdfSpreadView.edgeGestureEnabled = settings.edgeGestureEnabled
+                binding.pdfSpreadView.readingRulerActive = settings.readingRuler
+
+                if (currentBook.format == BookFormat.PDF) {
+                    binding.pdfSpreadView.openFile(
+                        file = file,
+                        initialPage = currentBook.currentPage,
+                        twoPages = isEffectiveTwoPageMode()
+                    )
+                    binding.tvRunningChapter.text = "Tài liệu PDF"
+                } else {
+                    binding.pdfSpreadView.openCbzFile(
+                        file = file,
+                        initialPage = currentBook.currentPage,
+                        twoPages = isEffectiveTwoPageMode()
+                    )
+                    binding.tvRunningChapter.text = "Truyện tranh CBZ"
+                }
+
+                val stepToc = (binding.pdfSpreadView.totalPages / 15).coerceIn(5, 25)
+                tocList = (0 until binding.pdfSpreadView.totalPages step stepToc).map { p ->
                     TocEntry("Trang ${p + 1}", 0, anchor = p.toString())
                 }
-                binding.tvRunningChapter.text = "Tài liệu PDF"
             }
 
             BookFormat.EPUB -> {
                 binding.pdfSpreadView.visibility = View.GONE
                 binding.webViewReader.visibility = View.VISIBLE
+                binding.tabPdfTools.visibility = View.GONE
                 lifecycleScope.launch {
                     val epub = withContext(Dispatchers.IO) {
                         EpubParser.parse(this@ReaderActivity, currentBook.id, file)
@@ -370,6 +831,7 @@ class ReaderActivity : AppCompatActivity() {
             BookFormat.TXT -> {
                 binding.pdfSpreadView.visibility = View.GONE
                 binding.webViewReader.visibility = View.VISIBLE
+                binding.tabPdfTools.visibility = View.GONE
                 lifecycleScope.launch {
                     val txt = withContext(Dispatchers.IO) {
                         TxtParser.parse(file)
@@ -393,6 +855,7 @@ class ReaderActivity : AppCompatActivity() {
         pendingJumpToLastPage = jumpLast
         pendingTargetPage = targetPage
         pendingAnchor = anchor
+        clearWebSelection()
 
         if (currentBook.format == BookFormat.EPUB) {
             val epub = parsedEpub ?: return
@@ -430,7 +893,9 @@ class ReaderActivity : AppCompatActivity() {
     }
 
     private fun repaginateCurrentWebChapter() {
-        if (book?.format == BookFormat.PDF) return
+        val currentBook = book ?: return
+        if (isPagedGraphicFormat()) return
+
         val theme = settings.theme
         val twoPage = isEffectiveTwoPageMode()
         binding.paperOverlay.showTwoPageSpine = twoPage
@@ -448,6 +913,20 @@ class ReaderActivity : AppCompatActivity() {
         val gutter = if (twoPage) (padX * 1.55f).roundToInt().coerceAtLeast(52) else 40
         val alignCss = if (settings.justifyText) "justify" else "left"
         val safeFontFamily = JSONObject.quote(settings.font.cssFamily)
+
+        val chapterHighlights = repository.getHighlights(currentBook.id)
+            .filter { it.chapterIndex == currentChapterIndex }
+        val hlArray = JSONArray()
+        chapterHighlights.forEach { hl ->
+            hlArray.put(
+                JSONObject().apply {
+                    put("text", hl.selectedText)
+                    put("hasNote", hl.noteText.isNotBlank())
+                }
+            )
+        }
+        val safeHighlightsJson = JSONObject.quote(hlArray.toString())
+
         val targetPage = when {
             pendingJumpToLastPage -> -999
             pendingTargetPage >= 0 -> pendingTargetPage
@@ -458,6 +937,8 @@ class ReaderActivity : AppCompatActivity() {
         pendingTargetPage = -1
         pendingAnchor = ""
 
+        val hlBg = if (theme.isDark) "rgba(185, 162, 78, 0.34)" else "rgba(228, 205, 112, 0.52)"
+
         val js = """
             (function() {
                 var vw = window.innerWidth || document.documentElement.clientWidth || 1000;
@@ -467,6 +948,8 @@ class ReaderActivity : AppCompatActivity() {
                 var padY = $padY;
                 var gutter = $gutter;
                 var fontStack = $safeFontFamily;
+                var enableBionic = ${settings.bionicReading};
+                var hlList = JSON.parse($safeHighlightsJson);
 
                 var rawClipW = Math.max(220, vw - padX * 2);
                 var colW = cols === 2 ? Math.floor((rawClipW - gutter) / 2) : rawClipW;
@@ -487,6 +970,67 @@ class ReaderActivity : AppCompatActivity() {
                     }
                     clip.appendChild(scroller);
                     document.body.appendChild(clip);
+                    window.__prRawHtml = scroller.innerHTML;
+                } else if (typeof window.__prRawHtml === 'string') {
+                    scroller.innerHTML = window.__prRawHtml;
+                }
+
+                if (!window.__prSelBound) {
+                    window.__prSelBound = true;
+                    document.addEventListener('selectionchange', function() {
+                        var s = (window.getSelection ? window.getSelection().toString() : '').trim();
+                        if (window.PaperBridge) {
+                            window.PaperBridge.onSelectionChanged(s);
+                        }
+                    });
+                }
+
+                // Apply saved Highlights
+                if (hlList && hlList.length > 0) {
+                    var htmlNow = scroller.innerHTML;
+                    for (var i = 0; i < hlList.length; i++) {
+                        var snippet = hlList[i].text;
+                        if (snippet && snippet.length >= 3) {
+                            var badge = hlList[i].hasNote ? ' <sup style="font-size:0.7em;">📝</sup>' : '';
+                            var idx = htmlNow.indexOf(snippet);
+                            if (idx >= 0) {
+                                htmlNow = htmlNow.substring(0, idx) +
+                                    '<mark class="pr-hl">' + snippet + badge + '</mark>' +
+                                    htmlNow.substring(idx + snippet.length);
+                            }
+                        }
+                    }
+                    scroller.innerHTML = htmlNow;
+                }
+
+                // Apply Bionic Reading fixation bolding if enabled
+                if (enableBionic) {
+                    var walker = document.createTreeWalker(scroller, NodeFilter.SHOW_TEXT, null, false);
+                    var textNodes = [];
+                    var n;
+                    while ((n = walker.nextNode())) {
+                        var pTag = n.parentNode ? n.parentNode.nodeName : '';
+                        if (pTag !== 'SCRIPT' && pTag !== 'STYLE' && n.nodeValue && n.nodeValue.trim().length > 1) {
+                            textNodes.push(n);
+                        }
+                    }
+                    var wordRe = /([\p{L}]{2,})/gu;
+                    for (var t = 0; t < textNodes.length; t++) {
+                        var tn = textNodes[t];
+                        var txt = tn.nodeValue;
+                        if (wordRe.test(txt)) {
+                            var span = document.createElement('span');
+                            span.innerHTML = txt
+                                .replace(/&/g, '&amp;')
+                                .replace(/</g, '&lt;')
+                                .replace(/>/g, '&gt;')
+                                .replace(/([\p{L}]{2,})/gu, function(w) {
+                                    var cut = Math.ceil(w.length * 0.45);
+                                    return '<b class="pr-bio">' + w.slice(0, cut) + '</b>' + w.slice(cut);
+                                });
+                            tn.parentNode.replaceChild(span, tn);
+                        }
+                    }
                 }
 
                 var styleEl = document.getElementById('pr-eink-style');
@@ -496,11 +1040,15 @@ class ReaderActivity : AppCompatActivity() {
                     document.head.appendChild(styleEl);
                 }
 
+                var boldWeight = Math.min(800, ${settings.fontWeight} + 250);
+
                 styleEl.textContent =
                     'html, body { margin: 0 !important; padding: 0 !important; width: ' + vw + 'px !important; height: ' + vh + 'px !important; overflow: hidden !important; background: ${theme.paperHex} !important; color: ${theme.inkHex} !important; -webkit-text-size-adjust: none !important; }' +
                     '#pr-eink-clip { position: fixed !important; left: ' + extraX + 'px !important; top: ' + padY + 'px !important; width: ' + clipW + 'px !important; height: ' + clipH + 'px !important; overflow: hidden !important; background: ${theme.paperHex} !important; }' +
-                    '#pr-eink-columns { height: ' + clipH + 'px !important; column-width: ' + colW + 'px !important; column-gap: ' + gutter + 'px !important; column-fill: auto !important; font-family: ' + fontStack + ' !important; font-size: ${settings.fontSizeSp}px !important; line-height: ${settings.lineHeight} !important; text-align: $alignCss !important; color: ${theme.inkHex} !important; transition: none !important; will-change: transform; }' +
+                    '#pr-eink-columns { height: ' + clipH + 'px !important; column-width: ' + colW + 'px !important; column-gap: ' + gutter + 'px !important; column-fill: auto !important; font-family: ' + fontStack + ' !important; font-size: ${settings.fontSizeSp}px !important; font-weight: ${settings.fontWeight} !important; line-height: ${settings.lineHeight} !important; text-align: $alignCss !important; color: ${theme.inkHex} !important; transition: none !important; will-change: transform; }' +
                     '#pr-eink-columns * { background-color: transparent !important; color: inherit !important; max-width: 100% !important; }' +
+                    '#pr-eink-columns mark.pr-hl { background-color: $hlBg !important; border-bottom: 1.5px solid ${theme.inkHex} !important; padding: 0 2px; }' +
+                    '#pr-eink-columns b.pr-bio { font-weight: ' + boldWeight + ' !important; }' +
                     '#pr-eink-columns p { margin: 0 0 0.68em 0 !important; text-indent: 1.4em; orphans: 2; widows: 2; }' +
                     '#pr-eink-columns h1, #pr-eink-columns h2, #pr-eink-columns h3 { text-indent: 0 !important; text-align: left !important; line-height: 1.32 !important; margin: 0.4em 0 0.7em 0 !important; break-after: avoid; }' +
                     '#pr-eink-columns a { color: ${theme.inkHex} !important; text-decoration: underline !important; }' +
@@ -562,23 +1110,34 @@ class ReaderActivity : AppCompatActivity() {
                 persistProgressNow()
             }
         }
+
+        @JavascriptInterface
+        fun onSelectionChanged(selected: String) {
+            runOnUiThread {
+                currentSelectedText = selected.trim()
+                binding.selectionBar.visibility =
+                    if (currentSelectedText.length >= 2) View.VISIBLE else View.GONE
+            }
+        }
     }
 
     private fun turnNextPage() {
         hideHud()
-        val currentBook = book ?: return
-        if (currentBook.format == BookFormat.PDF) {
+        autoTurnElapsedMs = 0L
+        if (isPagedGraphicFormat()) {
             binding.pdfSpreadView.nextSpread()
             return
         }
 
         if (currentPageInChapter + 1 < totalPagesInChapter) {
+            sessionPagesTurned++
             val next = currentPageInChapter + 1
             binding.webViewReader.evaluateJavascript("window.__prGoToPage && window.__prGoToPage($next);", null)
             maybeTriggerEinkRefresh()
         } else {
             val maxChap = totalChapterCount() - 1
             if (currentChapterIndex < maxChap) {
+                sessionPagesTurned++
                 openWebChapter(currentChapterIndex + 1, targetPage = 0)
                 maybeTriggerEinkRefresh()
             } else {
@@ -589,17 +1148,19 @@ class ReaderActivity : AppCompatActivity() {
 
     private fun turnPrevPage() {
         hideHud()
-        val currentBook = book ?: return
-        if (currentBook.format == BookFormat.PDF) {
+        autoTurnElapsedMs = 0L
+        if (isPagedGraphicFormat()) {
             binding.pdfSpreadView.prevSpread()
             return
         }
 
         if (currentPageInChapter > 0) {
+            sessionPagesTurned++
             val prev = currentPageInChapter - 1
             binding.webViewReader.evaluateJavascript("window.__prGoToPage && window.__prGoToPage($prev);", null)
             maybeTriggerEinkRefresh()
         } else if (currentChapterIndex > 0) {
+            sessionPagesTurned++
             openWebChapter(currentChapterIndex - 1, jumpLast = true)
             maybeTriggerEinkRefresh()
         } else {
@@ -625,7 +1186,7 @@ class ReaderActivity : AppCompatActivity() {
 
     private fun computeOverallPercent(): Int {
         val currentBook = book ?: return 0
-        if (currentBook.format == BookFormat.PDF) {
+        if (isPagedGraphicFormat()) {
             val total = totalPagesInChapter.coerceAtLeast(1)
             val step = if (isEffectiveTwoPageMode()) 2 else 1
             return (((currentPageInChapter + step).coerceAtMost(total) * 100f) / total)
@@ -640,18 +1201,37 @@ class ReaderActivity : AppCompatActivity() {
     private fun updateRunningLabelsAndScrubber() {
         val pct = computeOverallPercent()
         val twoPage = isEffectiveTwoPageMode()
+        binding.paperOverlay.bookProgressRatio = pct / 100f
 
-        if (book?.format == BookFormat.PDF) {
-            val rightText = if (twoPage && currentPageInChapter + 1 < totalPagesInChapter) {
-                "${currentPageInChapter + 1}–${currentPageInChapter + 2}"
-            } else {
-                "${currentPageInChapter + 1}"
+        when (settings.footerMode) {
+            FooterInfoMode.MINIMAL -> {
+                binding.tvRunningPageInfo.text = "$pct%"
             }
-            binding.tvRunningPageInfo.text = "Trang $rightText / $totalPagesInChapter • $pct%"
-        } else {
-            val chTotal = totalChapterCount()
-            binding.tvRunningPageInfo.text =
-                "Trang ${currentPageInChapter + 1} / $totalPagesInChapter  •  Chương ${currentChapterIndex + 1}/$chTotal  •  $pct%"
+            FooterInfoMode.TIME_LEFT_KINDLE -> {
+                val pagesRemainingChap = (totalPagesInChapter - 1 - currentPageInChapter).coerceAtLeast(0)
+                val minChap = (pagesRemainingChap * (if (twoPage) 1.1f else 0.65f)).roundToInt().coerceAtLeast(1)
+                val totalWords = book?.wordCountEstimate ?: 6000
+                val minBook = (((100 - pct) / 100f) * (totalWords / 220f)).roundToInt().coerceAtLeast(1)
+                binding.tvRunningPageInfo.text = if (isPagedGraphicFormat()) {
+                    "Còn khoảng $minBook phút hết tài liệu  •  $pct%"
+                } else {
+                    "Còn ~$minChap phút hết chương  •  ~$minBook phút hết sách  •  $pct%"
+                }
+            }
+            FooterInfoMode.PAGE_AND_CHAPTER -> {
+                if (isPagedGraphicFormat()) {
+                    val rightText = if (twoPage && currentPageInChapter + 1 < totalPagesInChapter) {
+                        "${currentPageInChapter + 1}–${currentPageInChapter + 2}"
+                    } else {
+                        "${currentPageInChapter + 1}"
+                    }
+                    binding.tvRunningPageInfo.text = "Trang $rightText / $totalPagesInChapter  •  $pct%"
+                } else {
+                    val chTotal = totalChapterCount()
+                    binding.tvRunningPageInfo.text =
+                        "Trang ${currentPageInChapter + 1} / $totalPagesInChapter  •  Chương ${currentChapterIndex + 1}/$chTotal  •  $pct%"
+                }
+            }
         }
 
         binding.seekPage.max = (totalPagesInChapter - 1).coerceAtLeast(0)
@@ -685,6 +1265,16 @@ class ReaderActivity : AppCompatActivity() {
         )
     }
 
+    private fun restartAutoTurnTimer() {
+        mainHandler.removeCallbacks(autoTurnTickRunnable)
+        autoTurnElapsedMs = 0L
+        if (settings.autoTurnSeconds > 0 && binding.hudContainer.visibility != View.VISIBLE) {
+            mainHandler.postDelayed(autoTurnTickRunnable, 250L)
+        } else {
+            binding.paperOverlay.autoTurnProgressRatio = 0f
+        }
+    }
+
     private fun toggleHud() {
         if (binding.hudContainer.visibility == View.VISIBLE) hideHud() else showHud()
     }
@@ -692,16 +1282,36 @@ class ReaderActivity : AppCompatActivity() {
     private fun showHud() {
         updateRunningLabelsAndScrubber()
         binding.hudContainer.visibility = View.VISIBLE
+        restartAutoTurnTimer()
     }
 
     private fun hideHud() {
         binding.hudContainer.visibility = View.GONE
         enterImmersiveReaderMode()
+        restartAutoTurnTimer()
     }
 
     private fun setupHudControls() {
         binding.btnBack.setOnClickListener { finish() }
         binding.hudDismissArea.setOnClickListener { hideHud() }
+
+        // Kindle/Kobo tappable footer mode cycle
+        binding.runningFooter.setOnClickListener {
+            val modes = FooterInfoMode.entries
+            val next = modes[(modes.indexOf(settings.footerMode) + 1) % modes.size]
+            settings = settings.copy(footerModeName = next.name)
+            repository.saveSettings(settings)
+            updateRunningLabelsAndScrubber()
+            binding.paperOverlay.showTransientHudPill("Chân trang: ${next.displayName}")
+        }
+
+        binding.btnTtsStart.setOnClickListener {
+            if (isTtsPlaying) {
+                stopTtsPlayback()
+            } else {
+                startChapterTts()
+            }
+        }
 
         binding.btnSpreadToggle.setOnClickListener {
             val modes = SpreadMode.entries
@@ -709,7 +1319,7 @@ class ReaderActivity : AppCompatActivity() {
             settings = settings.copy(spreadModeName = next.name)
             repository.saveSettings(settings)
             applySettingsToChrome()
-            if (book?.format == BookFormat.PDF) {
+            if (isPagedGraphicFormat()) {
                 binding.pdfSpreadView.twoPageMode = isEffectiveTwoPageMode()
             } else {
                 repaginateCurrentWebChapter()
@@ -737,11 +1347,11 @@ class ReaderActivity : AppCompatActivity() {
         }
 
         binding.btnToc.setOnClickListener {
-            showTocAndBookmarksDialog()
+            showTocBookmarksAndNotesDialog()
         }
 
         binding.btnPrevChapter.setOnClickListener {
-            if (book?.format == BookFormat.PDF) {
+            if (isPagedGraphicFormat()) {
                 binding.pdfSpreadView.jumpToPage((currentPageInChapter - 10).coerceAtLeast(0))
             } else if (currentChapterIndex > 0) {
                 openWebChapter(currentChapterIndex - 1, targetPage = 0)
@@ -749,7 +1359,7 @@ class ReaderActivity : AppCompatActivity() {
         }
 
         binding.btnNextChapter.setOnClickListener {
-            if (book?.format == BookFormat.PDF) {
+            if (isPagedGraphicFormat()) {
                 binding.pdfSpreadView.jumpToPage((currentPageInChapter + 10).coerceAtMost(totalPagesInChapter - 1))
             } else if (currentChapterIndex + 1 < totalChapterCount()) {
                 openWebChapter(currentChapterIndex + 1, targetPage = 0)
@@ -759,7 +1369,7 @@ class ReaderActivity : AppCompatActivity() {
         binding.seekPage.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (fromUser) {
-                    if (book?.format == BookFormat.PDF) {
+                    if (isPagedGraphicFormat()) {
                         binding.pdfSpreadView.jumpToPage(progress)
                     } else {
                         binding.webViewReader.evaluateJavascript(
@@ -773,15 +1383,17 @@ class ReaderActivity : AppCompatActivity() {
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
         })
 
-        // Tabs: Paper & Ink vs Typography
+        // 3 Sub-panel Tabs
         binding.tabPaperInk.setOnClickListener {
-            binding.panelPaperInk.visibility = View.VISIBLE
-            binding.panelTypography.visibility = View.GONE
+            activeTabIndex = 0
             applySettingsToChrome()
         }
         binding.tabTypography.setOnClickListener {
-            binding.panelPaperInk.visibility = View.GONE
-            binding.panelTypography.visibility = View.VISIBLE
+            activeTabIndex = 1
+            applySettingsToChrome()
+        }
+        binding.tabPdfTools.setOnClickListener {
+            activeTabIndex = 2
             applySettingsToChrome()
         }
 
@@ -800,7 +1412,7 @@ class ReaderActivity : AppCompatActivity() {
                 repository.saveSettings(settings)
                 binding.paperOverlay.triggerEinkFlash(pTheme.isDark)
                 applySettingsToChrome()
-                if (book?.format == BookFormat.PDF) {
+                if (isPagedGraphicFormat()) {
                     binding.pdfSpreadView.paperTheme = pTheme
                 } else {
                     repaginateCurrentWebChapter()
@@ -808,7 +1420,6 @@ class ReaderActivity : AppCompatActivity() {
             }
         }
 
-        // Paper Grain Slider
         binding.seekGrain.progress = settings.grainIntensity
         binding.seekGrain.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
@@ -823,7 +1434,6 @@ class ReaderActivity : AppCompatActivity() {
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
         })
 
-        // Warm ComfortLight Slider
         binding.seekWarmLight.progress = settings.warmLightIntensity
         binding.seekWarmLight.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
@@ -838,7 +1448,6 @@ class ReaderActivity : AppCompatActivity() {
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
         })
 
-        // Screen Brightness Slider
         binding.seekBrightness.progress = if (settings.screenBrightness < 0) 55 else settings.screenBrightness
         binding.seekBrightness.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
@@ -854,7 +1463,6 @@ class ReaderActivity : AppCompatActivity() {
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
         })
 
-        // E-Ink Refresh Flash Frequency
         binding.btnRefreshMode.setOnClickListener {
             val modes = EinkRefreshMode.entries
             val next = modes[(modes.indexOf(settings.einkRefresh) + 1) % modes.size]
@@ -866,7 +1474,7 @@ class ReaderActivity : AppCompatActivity() {
             applySettingsToChrome()
         }
 
-        // Typography Controls
+        // Typography & Tinh Hoa Power Tools
         val fontMap = listOf(
             binding.btnFontSerif to ReaderFont.SERIF_BOOK,
             binding.btnFontClassic to ReaderFont.CLASSIC_LITERARY,
@@ -897,6 +1505,18 @@ class ReaderActivity : AppCompatActivity() {
             repaginateCurrentWebChapter()
         }
 
+        binding.btnWeightCycle.setOnClickListener {
+            val nextW = when (settings.fontWeight) {
+                400 -> 500
+                500 -> 600
+                else -> 400
+            }
+            settings = settings.copy(fontWeight = nextW)
+            repository.saveSettings(settings)
+            applySettingsToChrome()
+            repaginateCurrentWebChapter()
+        }
+
         binding.btnLineMinus.setOnClickListener {
             val nl = ((settings.lineHeight - 0.12f) * 100).roundToInt() / 100f
             settings = settings.copy(lineHeight = nl.coerceIn(1.30f, 2.25f))
@@ -920,6 +1540,39 @@ class ReaderActivity : AppCompatActivity() {
             repaginateCurrentWebChapter()
         }
 
+        binding.btnBionicToggle.setOnClickListener {
+            val next = !settings.bionicReading
+            settings = settings.copy(bionicReading = next)
+            repository.saveSettings(settings)
+            applySettingsToChrome()
+            repaginateCurrentWebChapter()
+        }
+
+        binding.btnRulerToggle.setOnClickListener {
+            val next = !settings.readingRuler
+            settings = settings.copy(readingRuler = next)
+            repository.saveSettings(settings)
+            binding.pdfSpreadView.readingRulerActive = next
+            applySettingsToChrome()
+            if (next) {
+                Toast.makeText(
+                    this,
+                    "Đã bật Thước dẫn dòng — vuốt dọc giữa trang để kéo thước",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+
+        binding.btnAutoTurnCycle.setOnClickListener {
+            val intervals = intArrayOf(0, 15, 25, 40, 60)
+            val idx = intervals.indexOfFirst { it == settings.autoTurnSeconds }
+            val nextSec = intervals[(idx + 1) % intervals.size]
+            settings = settings.copy(autoTurnSeconds = nextSec)
+            repository.saveSettings(settings)
+            applySettingsToChrome()
+            restartAutoTurnTimer()
+        }
+
         binding.cbJustify.isChecked = settings.justifyText
         binding.cbJustify.setOnCheckedChangeListener { _, isChecked ->
             settings = settings.copy(justifyText = isChecked)
@@ -931,6 +1584,46 @@ class ReaderActivity : AppCompatActivity() {
         binding.cbVolumeTurn.setOnCheckedChangeListener { _, isChecked ->
             settings = settings.copy(volumeKeyTurn = isChecked)
             repository.saveSettings(settings)
+        }
+
+        binding.cbEdgeGesture.isChecked = settings.edgeGestureEnabled
+        binding.cbEdgeGesture.setOnCheckedChangeListener { _, isChecked ->
+            settings = settings.copy(edgeGestureEnabled = isChecked)
+            repository.saveSettings(settings)
+            binding.pdfSpreadView.edgeGestureEnabled = isChecked
+        }
+
+        // PDF / CBZ KOReader & Boox Tools
+        binding.btnPdfCropCycle.setOnClickListener {
+            val modes = PdfCropMode.entries
+            val next = modes[(modes.indexOf(settings.pdfCropMode) + 1) % modes.size]
+            settings = settings.copy(pdfCropModeName = next.name)
+            repository.saveSettings(settings)
+            binding.pdfSpreadView.cropMode = next
+            applySettingsToChrome()
+        }
+
+        binding.seekPdfContrast.progress = ((settings.pdfContrastBoost - 1.0f) * 100f).roundToInt().coerceIn(0, 80)
+        binding.seekPdfContrast.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser) {
+                    val boost = 1.0f + (progress / 100f)
+                    settings = settings.copy(pdfContrastBoost = boost)
+                    repository.saveSettings(settings)
+                    binding.pdfSpreadView.contrastBoost = boost
+                    binding.tvContrastLabel.text =
+                        "Độ đậm mực scan (Boox Contrast): ${(boost * 100).roundToInt()}%"
+                }
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
+
+        binding.cbMangaRtl.isChecked = settings.mangaRtl
+        binding.cbMangaRtl.setOnCheckedChangeListener { _, isChecked ->
+            settings = settings.copy(mangaRtl = isChecked)
+            repository.saveSettings(settings)
+            binding.pdfSpreadView.mangaRtl = isChecked
         }
     }
 
@@ -951,6 +1644,29 @@ class ReaderActivity : AppCompatActivity() {
         binding.topHudBar.setBackgroundColor(theme.surfaceColor)
         binding.bottomHudPanel.setBackgroundColor(theme.surfaceColor)
 
+        val cardBg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = 8f
+            setColor(theme.surfaceColor)
+            setStroke(2, theme.inkColor)
+        }
+        binding.selectionBar.background = cardBg
+        binding.ttsMiniBar.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = 8f
+            setColor(theme.surfaceColor)
+            setStroke(2, theme.inkColor)
+        }
+        binding.tvTtsStatus.setTextColor(theme.inkColor)
+        binding.btnTtsStop.setTextColor(theme.inkColor)
+        binding.btnSelClose.setTextColor(theme.inkColor)
+        styleOutline(binding.btnSelHighlight, theme)
+        styleOutline(binding.btnSelNote, theme)
+        styleOutline(binding.btnSelLookup, theme)
+        styleOutline(binding.btnSelSpeak, theme)
+        styleOutline(binding.btnTtsSpeed, theme)
+        styleSolid(binding.btnTtsPlayPause, theme)
+
         binding.tvRunningBookTitle.setTextColor(theme.mutedColor)
         binding.tvRunningChapter.setTextColor(theme.mutedColor)
         binding.tvRunningPageInfo.setTextColor(theme.mutedColor)
@@ -961,6 +1677,8 @@ class ReaderActivity : AppCompatActivity() {
         binding.paperOverlay.grainIntensity = settings.grainIntensity
         binding.paperOverlay.warmLightIntensity = settings.warmLightIntensity
         binding.paperOverlay.showTwoPageSpine = isEffectiveTwoPageMode()
+        binding.paperOverlay.showReadingRuler = settings.readingRuler
+        binding.paperOverlay.rulerYRatio = settings.rulerYRatio
         applyWindowBrightness(settings.screenBrightness)
 
         binding.btnSpreadToggle.text = settings.spreadMode.displayName
@@ -969,7 +1687,7 @@ class ReaderActivity : AppCompatActivity() {
         binding.tvWarmLabel.text = "Đèn vàng ấm (ComfortLight): ${settings.warmLightIntensity}%"
         binding.tvWarmLabel.setTextColor(theme.inkColor)
         binding.tvBrightnessLabel.text = if (settings.screenBrightness < 0) {
-            "Độ sáng đèn nền: Theo máy"
+            "Độ sáng đèn nền (hoặc vuốt mép trái): Theo máy"
         } else {
             "Độ sáng đèn nền: ${settings.screenBrightness}%"
         }
@@ -978,6 +1696,14 @@ class ReaderActivity : AppCompatActivity() {
         binding.btnRefreshMode.text = settings.einkRefresh.displayName
         binding.tvFontSizeVal.text = "Cỡ ${settings.fontSizeSp}"
         binding.tvFontSizeVal.setTextColor(theme.inkColor)
+
+        val weightName = when (settings.fontWeight) {
+            500 -> "Đậm vừa"
+            600 -> "Đậm rõ"
+            else -> "Thường"
+        }
+        binding.btnWeightCycle.text = "Mực: $weightName"
+
         binding.tvLineHeightVal.text = String.format(Locale.US, "Dòng %.1f", settings.lineHeight)
         binding.tvLineHeightVal.setTextColor(theme.inkColor)
 
@@ -986,12 +1712,36 @@ class ReaderActivity : AppCompatActivity() {
             3 -> "Rộng"
             else -> "Vừa"
         }
-        binding.btnMarginCycle.text = "Lề trang: $marginName"
+        binding.btnMarginCycle.text = "Lề: $marginName"
+
+        binding.btnBionicToggle.text =
+            if (settings.bionicReading) "⚡ Đọc nhanh Bionic: BẬT" else "⚡ Đọc nhanh Bionic: Tắt"
+        binding.btnRulerToggle.text =
+            if (settings.readingRuler) "📏 Thước dẫn dòng: BẬT" else "📏 Thước dẫn dòng: Tắt"
+        binding.btnAutoTurnCycle.text = if (settings.autoTurnSeconds == 0) {
+            "⏱ Tự lật rảnh tay: Tắt"
+        } else {
+            "⏱ Tự lật: ${settings.autoTurnSeconds} giây"
+        }
+
+        binding.btnPdfCropCycle.text = "✂ Cắt lề: ${settings.pdfCropMode.displayName}"
+        binding.tvContrastLabel.text =
+            "Độ đậm mực scan (Boox Contrast): ${(settings.pdfContrastBoost * 100).roundToInt()}%"
+        binding.tvContrastLabel.setTextColor(theme.inkColor)
+        binding.cbMangaRtl.setTextColor(theme.inkColor)
+
         binding.cbJustify.setTextColor(theme.inkColor)
         binding.cbVolumeTurn.setTextColor(theme.inkColor)
+        binding.cbEdgeGesture.setTextColor(theme.inkColor)
+
+        // Sub-panel visibility
+        binding.panelPaperInk.visibility = if (activeTabIndex == 0) View.VISIBLE else View.GONE
+        binding.panelTypography.visibility = if (activeTabIndex == 1) View.VISIBLE else View.GONE
+        binding.panelPdfTools.visibility = if (activeTabIndex == 2) View.VISIBLE else View.GONE
 
         val outlineButtons = listOf(
             binding.btnBack,
+            binding.btnTtsStart,
             binding.btnSpreadToggle,
             binding.btnBookmark,
             binding.btnPrevChapter,
@@ -999,23 +1749,23 @@ class ReaderActivity : AppCompatActivity() {
             binding.btnRefreshMode,
             binding.btnFontMinus,
             binding.btnFontPlus,
+            binding.btnWeightCycle,
             binding.btnLineMinus,
             binding.btnLinePlus,
-            binding.btnMarginCycle
+            binding.btnMarginCycle,
+            binding.btnPdfCropCycle
         )
         outlineButtons.forEach { styleOutline(it, theme) }
         styleSolid(binding.btnToc, theme)
 
-        val paperVisible = binding.panelPaperInk.visibility == View.VISIBLE
-        if (paperVisible) {
-            styleSolid(binding.tabPaperInk, theme)
-            styleOutline(binding.tabTypography, theme)
-        } else {
-            styleOutline(binding.tabPaperInk, theme)
-            styleSolid(binding.tabTypography, theme)
-        }
+        if (settings.bionicReading) styleSolid(binding.btnBionicToggle, theme) else styleOutline(binding.btnBionicToggle, theme)
+        if (settings.readingRuler) styleSolid(binding.btnRulerToggle, theme) else styleOutline(binding.btnRulerToggle, theme)
+        if (settings.autoTurnSeconds > 0) styleSolid(binding.btnAutoTurnCycle, theme) else styleOutline(binding.btnAutoTurnCycle, theme)
 
-        // Highlight active font
+        if (activeTabIndex == 0) styleSolid(binding.tabPaperInk, theme) else styleOutline(binding.tabPaperInk, theme)
+        if (activeTabIndex == 1) styleSolid(binding.tabTypography, theme) else styleOutline(binding.tabTypography, theme)
+        if (activeTabIndex == 2) styleSolid(binding.tabPdfTools, theme) else styleOutline(binding.tabPdfTools, theme)
+
         val fontPairs = listOf(
             binding.btnFontSerif to ReaderFont.SERIF_BOOK,
             binding.btnFontClassic to ReaderFont.CLASSIC_LITERARY,
@@ -1026,7 +1776,6 @@ class ReaderActivity : AppCompatActivity() {
             if (settings.font == rf) styleSolid(tv, theme) else styleOutline(tv, theme)
         }
 
-        // Highlight active paper swatch border
         val swatchPairs = listOf(
             binding.btnThemeCarta to PaperTheme.CARTA_1200,
             binding.btnThemeSepia to PaperTheme.SEPIA_COMFORT,
@@ -1065,22 +1814,24 @@ class ReaderActivity : AppCompatActivity() {
         }
     }
 
-    private fun showTocAndBookmarksDialog() {
+    private fun showTocBookmarksAndNotesDialog() {
         val currentBook = book ?: return
         val bookmarks = repository.getBookmarks(currentBook.id)
+        val highlights = repository.getHighlights(currentBook.id)
 
         val topChoices = arrayOf(
             "📖 Mục lục chương (${tocList.size})",
+            "🖍 Đoạn tô sáng & Ghi chú (${highlights.size})",
             "★ Trang đã đánh dấu (${bookmarks.size})"
         )
 
         AlertDialog.Builder(this)
             .setTitle(currentBook.title)
             .setItems(topChoices) { _, which ->
-                if (which == 0) {
-                    showChapterListDialog()
-                } else {
-                    showBookmarkListDialog()
+                when (which) {
+                    0 -> showChapterListDialog()
+                    1 -> showHighlightsDialog()
+                    2 -> showBookmarkListDialog()
                 }
             }
             .show()
@@ -1091,17 +1842,17 @@ class ReaderActivity : AppCompatActivity() {
             Toast.makeText(this, "Sách chưa có mục lục", Toast.LENGTH_SHORT).show()
             return
         }
-        val titles = tocList.mapIndexed { idx, entry ->
-            val prefix = if (entry.chapterIndex == currentChapterIndex && book?.format != BookFormat.PDF) "▸ " else "   "
+        val titles = tocList.map { entry ->
+            val prefix = if (entry.chapterIndex == currentChapterIndex && !isPagedGraphicFormat()) "▸ " else "   "
             "$prefix${entry.title}"
         }.toTypedArray()
 
         AlertDialog.Builder(this)
-            .setTitle("Mục lục")
+            .setTitle("📖 Mục lục")
             .setItems(titles) { _, idx ->
                 val selected = tocList[idx]
                 hideHud()
-                if (book?.format == BookFormat.PDF) {
+                if (isPagedGraphicFormat()) {
                     val pageIdx = selected.anchor.toIntOrNull() ?: 0
                     binding.pdfSpreadView.jumpToPage(pageIdx)
                 } else {
@@ -1109,6 +1860,59 @@ class ReaderActivity : AppCompatActivity() {
                 }
                 maybeTriggerEinkRefresh()
             }
+            .show()
+    }
+
+    private fun showHighlightsDialog() {
+        val currentBook = book ?: return
+        val highlights = repository.getHighlights(currentBook.id)
+        if (highlights.isEmpty()) {
+            Toast.makeText(
+                this,
+                "Chưa có đoạn tô sáng nào. Hãy nhấn giữ chọn chữ trên trang sách để tô sáng hoặc ghi chú!",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        val labels = highlights.map { h ->
+            val notePart = if (h.noteText.isNotBlank()) "\n   📝 ${h.noteText}" else ""
+            "“${h.selectedText.take(90)}${if (h.selectedText.length > 90) "..." else ""}”$notePart"
+        }.toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle("🖍 Đoạn tô sáng & Ghi chú")
+            .setItems(labels) { _, idx ->
+                val h = highlights[idx]
+                AlertDialog.Builder(this)
+                    .setTitle("Chi tiết trích dẫn")
+                    .setMessage(
+                        "“${h.selectedText}”" +
+                            if (h.noteText.isNotBlank()) "\n\n📝 Ghi chú: ${h.noteText}" else ""
+                    )
+                    .setPositiveButton("Đi tới trang này") { _, _ ->
+                        hideHud()
+                        openWebChapter(h.chapterIndex, targetPage = h.pageIndex)
+                    }
+                    .setNeutralButton("Xóa trích dẫn") { _, _ ->
+                        repository.deleteHighlight(h.id)
+                        repaginateCurrentWebChapter()
+                    }
+                    .setNegativeButton("Đóng", null)
+                    .show()
+            }
+            .setNeutralButton("Xuất tất cả") { _, _ ->
+                val exportText = highlights.joinToString("\n\n──────────\n\n") { h ->
+                    val np = if (h.noteText.isNotBlank()) "\n📝 Ghi chú: ${h.noteText}" else ""
+                    "“${h.selectedText}”$np"
+                }
+                val share = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT, "Ghi chú sách: ${currentBook.title}")
+                    putExtra(Intent.EXTRA_TEXT, exportText)
+                }
+                startActivity(Intent.createChooser(share, "Chia sẻ ghi chú sách"))
+            }
+            .setNegativeButton("Đóng", null)
             .show()
     }
 
@@ -1121,11 +1925,11 @@ class ReaderActivity : AppCompatActivity() {
         }
         val labels = bookmarks.map { "${it.label} (${it.snippet})" }.toTypedArray()
         AlertDialog.Builder(this)
-            .setTitle("Trang đã đánh dấu")
+            .setTitle("★ Trang đã đánh dấu")
             .setItems(labels) { _, idx ->
                 val bm = bookmarks[idx]
                 hideHud()
-                if (currentBook.format == BookFormat.PDF) {
+                if (isPagedGraphicFormat()) {
                     binding.pdfSpreadView.jumpToPage(bm.pageIndex)
                 } else {
                     openWebChapter(bm.chapterIndex, targetPage = bm.pageIndex)

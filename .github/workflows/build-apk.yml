@@ -73,19 +73,18 @@ jobs:
       - name: Publish GitHub Release with Direct APK Download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.${{ github.run_number }}
-          name: "Giấy Mực 12.7 Pro - Bản cài đặt APK (#${{ github.run_number }})"
+          tag_name: v2.0.${{ github.run_number }}
+          name: "Giấy Mực 12.7 Pro - Bản Tinh Hoa v2.0 (#${{ github.run_number }})"
           body: |
-            ### 📖 Giấy Mực 12.7 — App Đọc Sách Giao Diện E-Ink cho Lenovo Xiaoxin Pad Pro 12.7
+            ### 📖 Giấy Mực 12.7 (Bản Tinh Hoa v2.0) — Hội tụ tinh hoa E-Ink cho Lenovo Xiaoxin Pad Pro 12.7
             
-            **Tải trực tiếp file `XiaoxinPaperReader-12.7Pro.apk` ở mục Assets bên dưới và bấm cài đặt ngay trên máy tính bảng.**
+            **Tải trực tiếp file `XiaoxinPaperReader-12.7Pro.apk` ở mục Assets bên dưới.**
             
-            #### Tính năng nổi bật:
-            - **Mô phỏng màn hình giấy E-Ink**: Lớp vân hạt giấy nhám (Paper Grain) điều chỉnh độ đậm nhạt, kèm 6 chế độ giấy mực (Kindle Carta 1200, Kobo Sepia, Boox Giấy Báo Xám, Giấy Dó Cổ Điển, Giấy Xanh Dịu Mắt, E-Ink Đêm).
-            - **Tối ưu màn lớn 12.7 inch (16:10)**: Tự động dàn **2 trang sách mở đôi** kèm gáy sách đổ bóng khi xoay ngang, hoặc **1 trang lớn** khi xoay dọc.
-            - **Hiệu ứng nháy mực E-Ink (Waveform Refresh)**: Tùy chọn nháy làm tươi hạt mực mỗi 1 / 5 / 10 trang hoặc tắt hẳn.
-            - **Đèn nền vàng ấm (ComfortLight)**: Thanh lọc ánh sáng xanh sang tông hổ phách dịu mắt ban đêm.
-            - **Đọc đa định dạng**: Hỗ trợ đầy đủ **EPUB**, **PDF** (áp bộ lọc giấy mực trực tiếp lên trang PDF, hỗ trợ 2 trang đôi & zoom), và **TXT** (tự động tách chương & tạo mục lục).
+            #### Tổng hợp tinh hoa mới trong v2.0:
+            - **KOReader & Boox NeoReader**: Tự cắt sát lề trắng thừa PDF (`Auto-Crop`), tăng độ đậm mực scan mờ (`Contrast Boost`), hỗ trợ đọc truyện tranh **`.CBZ`** kèm chế độ **Đọc Phải sang Trái chuẩn Manga Nhật**.
+            - **Moon+ Reader Pro**: Vuốt dọc mép trái chỉnh Độ sáng / mép phải chỉnh Đèn vàng ấm (`Edge Gestures`), **Thước dẫn dòng tập trung (`Reading Ruler`)** kéo trực tiếp trên trang, **Tự động lật trang rảnh tay (`Auto-Turn`)**.
+            - **Kindle Scribe & Kobo Elipsa**: Nhấn giữ chọn câu văn để **Tô sáng (`Highlight`)**, viết **Ghi chú giấy dán (`Sticky Note`)** và xuất toàn bộ trích dẫn; chạm chân trang để xem **Thời gian đọc còn lại trong chương & sách** kèm thanh tiến độ mảnh đáy màn hình.
+            - **Readest & Foliate**: Tích hợp **Đọc sách nói tiếng Việt (`Text-To-Speech`)** tự chuyển chương, chế độ **Đọc nhanh dẫn mắt `Bionic Reading`**, chỉnh **Độ đậm nét mực chữ (`Kindle Bold`)**, **Tra cứu từ điển / Dịch nhanh**, **Kho sách kinh điển** và **Thống kê thói quen đọc (`Reading Life Streak`)**.
           files: XiaoxinPaperReader-12.7Pro.apk
           draft: false
           prerelease: false

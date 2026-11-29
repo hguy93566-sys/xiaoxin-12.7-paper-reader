@@ -84,6 +84,24 @@
             android:scaleType="centerCrop"
             android:visibility="gone" />
 
+        <!-- Favorite Star Badge -->
+        <TextView
+            android:id="@+id/tvFavBadge"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top|start"
+            android:layout_margin="8dp"
+            android:background="#D91A1A18"
+            android:paddingStart="6dp"
+            android:paddingTop="1dp"
+            android:paddingEnd="6dp"
+            android:paddingBottom="2dp"
+            android:text="★"
+            android:textColor="#F3F2EC"
+            android:textSize="11sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+
         <!-- Format Tag -->
         <TextView
             android:id="@+id/tvFormatBadge"

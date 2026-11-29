@@ -11,7 +11,7 @@
         android:layout_height="match_parent"
         android:orientation="vertical"
         android:paddingStart="24dp"
-        android:paddingTop="18dp"
+        android:paddingTop="16dp"
         android:paddingEnd="24dp"
         android:paddingBottom="12dp">
 
@@ -22,7 +22,7 @@
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingBottom="14dp">
+            android:paddingBottom="12dp">
 
             <LinearLayout
                 android:layout_width="0dp"
@@ -36,9 +36,9 @@
                     android:layout_height="wrap_content"
                     android:fontFamily="serif"
                     android:letterSpacing="0.06"
-                    android:text="GIẤY MỰC 12.7"
+                    android:text="GIẤY MỰC 12.7  •  TINH HOA v2.0"
                     android:textColor="#1A1A18"
-                    android:textSize="24sp"
+                    android:textSize="22sp"
                     android:textStyle="bold" />
 
                 <TextView
@@ -47,35 +47,61 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
                     android:fontFamily="serif"
-                    android:text="Tủ sách E-Ink mô phỏng • Tối ưu màn hình 12.7 inch"
+                    android:text="Tủ sách E-Ink mô phỏng • Tối ưu màn hình lớn 12.7 inch"
                     android:textColor="#636159"
-                    android:textSize="13sp" />
+                    android:textSize="12.5sp" />
             </LinearLayout>
+
+            <TextView
+                android:id="@+id/btnReadingStats"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:layout_marginEnd="8dp"
+                android:background="@drawable/bg_eink_outline_button"
+                android:gravity="center"
+                android:paddingStart="13dp"
+                android:paddingEnd="13dp"
+                android:text="🔥 1 ngày • 0/30p"
+                android:textColor="#1A1A18"
+                android:textSize="12.5sp" />
+
+            <TextView
+                android:id="@+id/btnClassicVault"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:layout_marginEnd="8dp"
+                android:background="@drawable/bg_eink_outline_button"
+                android:gravity="center"
+                android:paddingStart="13dp"
+                android:paddingEnd="13dp"
+                android:text="📚 Kho sách mẫu"
+                android:textColor="#1A1A18"
+                android:textSize="12.5sp" />
 
             <TextView
                 android:id="@+id/btnQuickTheme"
                 android:layout_width="wrap_content"
-                android:layout_height="40dp"
-                android:layout_marginEnd="12dp"
+                android:layout_height="38dp"
+                android:layout_marginEnd="8dp"
                 android:background="@drawable/bg_eink_outline_button"
                 android:gravity="center"
-                android:paddingStart="16dp"
-                android:paddingEnd="16dp"
+                android:paddingStart="13dp"
+                android:paddingEnd="13dp"
                 android:text="Giấy: Carta 1200"
                 android:textColor="#1A1A18"
-                android:textSize="13sp" />
+                android:textSize="12.5sp" />
 
             <TextView
                 android:id="@+id/btnImportBook"
                 android:layout_width="wrap_content"
-                android:layout_height="40dp"
+                android:layout_height="38dp"
                 android:background="@drawable/bg_eink_solid_button"
                 android:gravity="center"
-                android:paddingStart="18dp"
-                android:paddingEnd="18dp"
-                android:text="+ Thêm sách (EPUB / PDF / TXT)"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp"
+                android:text="+ Thêm sách (EPUB/PDF/CBZ/TXT)"
                 android:textColor="#F3F2EC"
-                android:textSize="13sp"
+                android:textSize="12.5sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
@@ -90,16 +116,16 @@
             android:id="@+id/cardContinueReading"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
+            android:layout_marginTop="14dp"
             android:background="@drawable/bg_eink_card"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:padding="16dp">
+            android:padding="15dp">
 
             <FrameLayout
                 android:id="@+id/continueCoverBox"
-                android:layout_width="64dp"
-                android:layout_height="88dp"
+                android:layout_width="62dp"
+                android:layout_height="84dp"
                 android:background="#C8BFA8">
 
                 <ImageView
@@ -143,13 +169,13 @@
                     android:id="@+id/tvContinueTitle"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="3dp"
+                    android:layout_marginTop="2dp"
                     android:ellipsize="end"
                     android:fontFamily="serif"
                     android:maxLines="1"
                     android:text="Tên sách đang đọc"
                     android:textColor="#1A1A18"
-                    android:textSize="18sp"
+                    android:textSize="17sp"
                     android:textStyle="bold" />
 
                 <TextView
@@ -161,14 +187,14 @@
                     android:maxLines="1"
                     android:text="Tác giả • Đã đọc 0%"
                     android:textColor="#636159"
-                    android:textSize="13sp" />
+                    android:textSize="12.5sp" />
 
                 <ProgressBar
                     android:id="@+id/progressContinue"
                     style="?android:attr/progressBarStyleHorizontal"
                     android:layout_width="260dp"
                     android:layout_height="6dp"
-                    android:layout_marginTop="8dp"
+                    android:layout_marginTop="7dp"
                     android:max="100"
                     android:progress="15"
                     android:progressTint="#1A1A18" />
@@ -177,14 +203,14 @@
             <TextView
                 android:id="@+id/btnContinueNow"
                 android:layout_width="wrap_content"
-                android:layout_height="40dp"
+                android:layout_height="38dp"
                 android:background="@drawable/bg_eink_outline_button"
                 android:gravity="center"
                 android:paddingStart="18dp"
                 android:paddingEnd="18dp"
                 android:text="Đọc tiếp →"
                 android:textColor="#1A1A18"
-                android:textSize="14sp"
+                android:textSize="13.5sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
@@ -193,8 +219,8 @@
             android:id="@+id/filterBar"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
-            android:layout_marginBottom="10dp"
+            android:layout_marginTop="12dp"
+            android:layout_marginBottom="8dp"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
@@ -202,54 +228,80 @@
                 android:id="@+id/btnFilterAll"
                 android:layout_width="wrap_content"
                 android:layout_height="34dp"
-                android:layout_marginEnd="8dp"
+                android:layout_marginEnd="7dp"
                 android:background="@drawable/bg_eink_solid_button"
                 android:gravity="center"
-                android:paddingStart="14dp"
-                android:paddingEnd="14dp"
+                android:paddingStart="13dp"
+                android:paddingEnd="13dp"
                 android:text="Tất cả"
                 android:textColor="#F3F2EC"
-                android:textSize="13sp"
+                android:textSize="12.5sp"
                 android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/btnFilterFav"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:layout_marginEnd="7dp"
+                android:background="@drawable/bg_eink_outline_button"
+                android:gravity="center"
+                android:paddingStart="13dp"
+                android:paddingEnd="13dp"
+                android:text="★ Yêu thích"
+                android:textColor="#1A1A18"
+                android:textSize="12.5sp" />
 
             <TextView
                 android:id="@+id/btnFilterEpub"
                 android:layout_width="wrap_content"
                 android:layout_height="34dp"
-                android:layout_marginEnd="8dp"
+                android:layout_marginEnd="7dp"
                 android:background="@drawable/bg_eink_outline_button"
                 android:gravity="center"
-                android:paddingStart="14dp"
-                android:paddingEnd="14dp"
+                android:paddingStart="13dp"
+                android:paddingEnd="13dp"
                 android:text="EPUB"
                 android:textColor="#1A1A18"
-                android:textSize="13sp" />
+                android:textSize="12.5sp" />
 
             <TextView
                 android:id="@+id/btnFilterPdf"
                 android:layout_width="wrap_content"
                 android:layout_height="34dp"
-                android:layout_marginEnd="8dp"
+                android:layout_marginEnd="7dp"
                 android:background="@drawable/bg_eink_outline_button"
                 android:gravity="center"
-                android:paddingStart="14dp"
-                android:paddingEnd="14dp"
+                android:paddingStart="13dp"
+                android:paddingEnd="13dp"
                 android:text="PDF"
                 android:textColor="#1A1A18"
-                android:textSize="13sp" />
+                android:textSize="12.5sp" />
+
+            <TextView
+                android:id="@+id/btnFilterCbz"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:layout_marginEnd="7dp"
+                android:background="@drawable/bg_eink_outline_button"
+                android:gravity="center"
+                android:paddingStart="13dp"
+                android:paddingEnd="13dp"
+                android:text="CBZ"
+                android:textColor="#1A1A18"
+                android:textSize="12.5sp" />
 
             <TextView
                 android:id="@+id/btnFilterTxt"
                 android:layout_width="wrap_content"
                 android:layout_height="34dp"
-                android:layout_marginEnd="16dp"
+                android:layout_marginEnd="14dp"
                 android:background="@drawable/bg_eink_outline_button"
                 android:gravity="center"
-                android:paddingStart="14dp"
-                android:paddingEnd="14dp"
+                android:paddingStart="13dp"
+                android:paddingEnd="13dp"
                 android:text="TXT"
                 android:textColor="#1A1A18"
-                android:textSize="13sp" />
+                android:textSize="12.5sp" />
 
             <View
                 android:layout_width="0dp"
@@ -258,7 +310,7 @@
 
             <EditText
                 android:id="@+id/etSearch"
-                android:layout_width="260dp"
+                android:layout_width="250dp"
                 android:layout_height="36dp"
                 android:background="@drawable/bg_eink_outline_button"
                 android:hint="@string/search_hint"
@@ -293,14 +345,14 @@
                 android:layout_gravity="center"
                 android:fontFamily="serif"
                 android:gravity="center"
-                android:text="Chưa có cuốn sách nào trong mục này.\nBấm &quot;+ Thêm sách&quot; ở góc trên để mở file EPUB, PDF hoặc TXT."
+                android:text="Chưa có cuốn sách nào trong mục này.\nBấm &quot;+ Thêm sách&quot; để mở file EPUB, PDF, CBZ hoặc TXT."
                 android:textColor="#636159"
                 android:textSize="16sp"
                 android:visibility="gone" />
         </FrameLayout>
     </LinearLayout>
 
-    <!-- Matte Paper Grain & Warm ComfortLight Overlay on Bookshelf too -->
+    <!-- Matte Paper Grain & Warm ComfortLight Overlay -->
     <com.xiaoxin.paperreader.ui.widget.PaperOverlayView
         android:id="@+id/paperOverlay"
         android:layout_width="match_parent"
